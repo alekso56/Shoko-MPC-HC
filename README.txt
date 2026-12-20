@@ -84,6 +84,12 @@ Since version 0.5.0, the menu button beside the TV button lists where you can
 cast: the Wi-Fi Direct display and any Google Cast devices the cast agent finds
 on your network. Those devices play the original file themselves, so their
 own player shows the subtitles. The choice is remembered in this browser.
+Since version 0.6.0, a Google Nest Hub can act as a remote: the cast agent
+opens a touch page of your Shoko library on the Hub (POST
+/api/plugin/ShokoMpc/hub/open, for example from a Home Assistant routine).
+Choose a series, an episode and a TV; the episode plays on that TV and the
+Hub shows what is playing with a Stop button. The Hub never plays video and
+is not listed as a TV. Its link works once, for 60 seconds.
 The browser never receives the agent secret or stream tokens. This release
 needs no Windows Setup update.
 

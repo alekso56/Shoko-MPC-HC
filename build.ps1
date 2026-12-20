@@ -34,7 +34,7 @@ if (-not $SkipTests) {
     & $ipcTests $fixtureExe
     if ($LASTEXITCODE) { throw 'Native IPC integration test failed.' }
 }
-$archiveName = 'ShokoMpc-v0.5.0-any.zip'
+$archiveName = 'ShokoMpc-v0.6.0-any.zip'
 $dll = Join-Path $PSScriptRoot 'ShokoMpc\bin\Release\net10.0\ShokoMpc.dll'
 Compress-Archive -LiteralPath $dll -DestinationPath (Join-Path $OutputDirectory $archiveName) -Force
 Copy-Item -LiteralPath (Join-Path $embeddedDir 'Windows-Setup.zip') -Destination (Join-Path $OutputDirectory 'ShokoMpc-Windows-Setup.zip') -Force
@@ -44,9 +44,9 @@ $manifest = [ordered]@{
     overview='Play episodes in MPC-HC directly from the Shoko Web UI. Includes one-time Windows link-handler setup.';
     authors='alekso56'; repository_url='https://github.com/alekso56/Shoko-MPC-HC'; homepage_url=$null;
     tags=@('media-player','mpc-hc','webui'); thumbnail=$null; icon=$null;
-    releases=@([ordered]@{version='0.5.0'; tag='v0.5.0'; source_revision=$null; released_at='2026-11-25T00:00:00Z'; channel='Stable';
-        release_notes='Choose which TV to cast to from a menu beside the TV button: the Wi-Fi Direct display or a Google Cast device found by the cast agent on your network. The choice is remembered per browser. Needs the matching cast agent update. No Windows Setup update needed.';
-        archives=@([ordered]@{runtime='any'; abstraction='6.0.0'; url="https://github.com/alekso56/Shoko-MPC-HC/releases/download/v0.5.0/$archiveName"; checksum=$checksum})})
+    releases=@([ordered]@{version='0.6.0'; tag='v0.6.0'; source_revision=$null; released_at='2026-12-20T00:00:00Z'; channel='Stable';
+        release_notes='Pick episodes on a Google Nest Hub and cast them to a TV. The cast agent opens a touch page of your Shoko library on the Hub (for example from a Home Assistant voice routine); choose a series, an episode and a TV, and the Hub shows what is playing with a Stop button. Nest Hubs are not listed as TVs. Needs the matching cast agent update. No Windows Setup update needed.';
+        archives=@([ordered]@{runtime='any'; abstraction='6.0.0'; url="https://github.com/alekso56/Shoko-MPC-HC/releases/download/v0.6.0/$archiveName"; checksum=$checksum})})
 }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') -Encoding UTF8
 Write-Host "Built $archiveName (SHA256 $checksum)"

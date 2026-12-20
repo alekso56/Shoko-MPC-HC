@@ -14,18 +14,18 @@
   "icon": null,
   "releases": [
     {
-      "version": "0.5.0",
-      "tag": "v0.5.0",
+      "version": "0.6.0",
+      "tag": "v0.6.0",
       "source_revision": null,
-      "released_at": "2026-11-25T00:00:00Z",
+      "released_at": "2026-12-20T00:00:00Z",
       "channel": "Stable",
-      "release_notes": "Choose which TV to cast to from a menu beside the TV button: the Wi-Fi Direct display or a Google Cast device found by the cast agent on your network. The choice is remembered per browser. Needs the matching cast agent update. No Windows Setup update needed.",
+      "release_notes": "Pick episodes on a Google Nest Hub and cast them to a TV. The cast agent opens a touch page of your Shoko library on the Hub (for example from a Home Assistant voice routine); choose a series, an episode and a TV, and the Hub shows what is playing with a Stop button. Nest Hubs are not listed as TVs. Needs the matching cast agent update. No Windows Setup update needed.",
       "archives": [
         {
           "runtime": "any",
           "abstraction": "6.0.0",
-          "url": "https://github.com/alekso56/Shoko-MPC-HC/releases/download/v0.5.0/ShokoMpc-v0.5.0-any.zip",
-          "checksum": "d54b7c6f74f5ee1db256912e00b08e2eac5fdf9833968b78f4a0dcd02461817d"
+          "url": "https://github.com/alekso56/Shoko-MPC-HC/releases/download/v0.6.0/ShokoMpc-v0.6.0-any.zip",
+          "checksum": "391299064d7a4a21a6c6d80d2a7912c1ba7675c5eb5e77816ca158463773b51d"
         }
       ]
     }
