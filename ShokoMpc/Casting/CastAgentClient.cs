@@ -10,8 +10,11 @@ public sealed class CastAgentClient(HttpClient client, ICastSettingsSource setti
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
     public static readonly TimeSpan TargetsTimeout = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan PageTimeout = TimeSpan.FromSeconds(25);
     internal const int MaxRequestBytes = 4096;
     internal const string UnavailableMessage = "The TV caster is not responding.";
+    internal const string HubUnreachableMessage = "Couldn't reach the Hub.";
+    private const string PagePath = "/v1/page";
     private static readonly JsonSerializerOptions json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter<CastState>(JsonNamingPolicy.CamelCase, allowIntegerValues: false) }
@@ -36,7 +39,7 @@ public sealed class CastAgentClient(HttpClient client, ICastSettingsSource setti
         {
             if (entry.ValueKind != JsonValueKind.Object ||
                 ReadString(entry, "id") is not { } id || !CastTarget.IsValidId(id) ||
-                ReadString(entry, "kind") is not { } kind || kind is not ("miracast" or "dlna" or "cast") ||
+                ReadString(entry, "kind") is not { } kind || kind != (id == "miracast" ? id : id[..id.IndexOf(':')]) ||
                 ReadString(entry, "name") is not { } rawName ||
                 !entry.TryGetProperty("available", out var available) ||
                 available.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
@@ -57,7 +60,10 @@ public sealed class CastAgentClient(HttpClient client, ICastSettingsSource setti
     public async Task StopAsync(CancellationToken cancellation)
         => await SendAsync<CastStatus>(HttpMethod.Delete, null, cancellation);
 
-    private async Task<T?> SendAsync<T>(HttpMethod method, CastRequest? request, CancellationToken cancellation,
+    public async Task OpenPageAsync(string targetId, Uri url, CancellationToken cancellation)
+        => await SendAsync<JsonElement>(HttpMethod.Post, new { target = targetId, url = url.AbsoluteUri }, cancellation, PagePath, PageTimeout);
+
+    private async Task<T?> SendAsync<T>(HttpMethod method, object? request, CancellationToken cancellation,
         string path = "/v1/cast", TimeSpan? requestTimeout = null)
     {
         var config = settings.Read() ?? throw new CastAgentUnavailableException(UnavailableMessage);
@@ -80,11 +86,35 @@ public sealed class CastAgentClient(HttpClient client, ICastSettingsSource setti
         try
         {
             using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            if (path == PagePath)
+            {
+                if (response.StatusCode == HttpStatusCode.OK)
+                {
+                    return default;
+                }
+
+                if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.BadGateway)
+                {
+                    var error = await ReadError(response, deadline.Token);
+                    if (response.StatusCode == HttpStatusCode.BadRequest &&
+                        error is "Unknown cast target." or "This device isn't a control screen.")
+                    {
+                        throw new CastTargetRejectedException(error);
+                    }
+
+                    if (response.StatusCode == HttpStatusCode.BadGateway && error == HubUnreachableMessage)
+                    {
+                        throw new HubUnreachableException(error);
+                    }
+                }
+
+                throw new CastAgentUnavailableException(UnavailableMessage);
+            }
+
             if (method == HttpMethod.Post && response.StatusCode == HttpStatusCode.BadRequest)
             {
-                var body = await response.Content.ReadFromJsonAsync<JsonElement>(json, deadline.Token);
-                var rejection = body.ValueKind == JsonValueKind.Object ? ReadString(body, "error") : null;
-                if (rejection is "Unknown cast target." or "This TV type isn't supported yet.")
+                var rejection = await ReadError(response, deadline.Token);
+                if (rejection is "Unknown cast target." or "This TV type isn't supported yet." or "This device is a control screen.")
                 {
                     throw new CastTargetRejectedException(rejection);
                 }
@@ -101,6 +131,12 @@ public sealed class CastAgentClient(HttpClient client, ICastSettingsSource setti
             // Transport and parsing exceptions can contain request or response data.
             throw new CastAgentUnavailableException(UnavailableMessage);
         }
+    }
+
+    private static async Task<string?> ReadError(HttpResponseMessage response, CancellationToken cancellation)
+    {
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>(json, cancellation);
+        return body.ValueKind == JsonValueKind.Object ? ReadString(body, "error") : null;
     }
 
     private static string? ReadString(JsonElement entry, string property)

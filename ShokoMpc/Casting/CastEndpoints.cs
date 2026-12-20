@@ -13,14 +13,19 @@ internal static class CastEndpoints
 {
     private const string NotConfigured = "Set up TV casting in the plugin settings.";
     private const string InvalidRequest = "Invalid cast request.";
+    internal const string FileUnavailable = "This file is unavailable to your Shoko account.";
+    internal const string MultiPartEpisode = "Multi-part episodes can't play on the TV yet.";
     private static readonly JsonSerializerOptions json = new(JsonSerializerDefaults.Web);
     private static readonly Regex capability = new("[0-9a-fA-F]{64}");
 
     private sealed record StartRequest(int[] FileIds, JsonElement TargetId);
 
-    public static Task Start(HttpContext context) => Run(context, StartCast);
+    public static Task Start(HttpContext context) => RunSignedIn(context, StartCast);
+    public static Task GetStatus(HttpContext context) => RunSignedIn(context, WriteStatus);
+    public static Task GetTargets(HttpContext context) => RunSignedIn(context, WriteTargets);
+    public static Task Stop(HttpContext context) => RunSignedIn(context, StopCast);
 
-    public static Task GetStatus(HttpContext context) => Run(context, async context =>
+    internal static async Task WriteStatus(HttpContext context)
     {
         if (await ReadSettings(context) is not { } settings)
         {
@@ -36,9 +41,9 @@ internal static class CastEndpoints
             error = SafeStatusText(status.Error, settings.AgentSecret),
             target = CastTarget.IsValidId(status.Target) ? status.Target : null
         }, json, context.RequestAborted);
-    });
+    }
 
-    public static Task GetTargets(HttpContext context) => Run(context, async context =>
+    internal static async Task WriteTargets(HttpContext context)
     {
         if (await ReadSettings(context) is null)
         {
@@ -46,10 +51,10 @@ internal static class CastEndpoints
         }
 
         var targets = await Agent(context).GetTargetsAsync(context.RequestAborted);
-        await context.Response.WriteAsJsonAsync(targets, json, context.RequestAborted);
-    });
+        await context.Response.WriteAsJsonAsync(targets.Where(target => target.Kind != "hub"), json, context.RequestAborted);
+    }
 
-    public static Task Stop(HttpContext context) => Run(context, async context =>
+    internal static async Task StopCast(HttpContext context)
     {
         if (await ReadSettings(context) is null)
         {
@@ -58,23 +63,29 @@ internal static class CastEndpoints
 
         await Agent(context).StopAsync(context.RequestAborted);
         await WriteState(context, "stopping");
-    });
+    }
 
-    private static async Task Run(HttpContext context, Func<HttpContext, Task> action)
+    internal static Task RunSignedIn(HttpContext context, Func<HttpContext, Task> action)
+        => Run(context, () =>
+        {
+            if (string.IsNullOrWhiteSpace(context.Request.Headers["apikey"]) &&
+                !context.Request.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                return Error(context, 401, "Sign in to Shoko before starting playback.");
+            }
+
+            return action(context);
+        });
+
+    internal static async Task Run(HttpContext context, Func<Task> action)
     {
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-        if (string.IsNullOrWhiteSpace(context.Request.Headers["apikey"]) &&
-            !context.Request.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-        {
-            await Error(context, 401, "Sign in to Shoko before starting playback.");
-            return;
-        }
 
         try
         {
-            await action(context);
+            await action();
         }
         catch (CastAgentUnavailableException)
         {
@@ -96,16 +107,22 @@ internal static class CastEndpoints
         var videos = request.FileIds.Select(videoService.GetVideoByID).ToArray();
         if (videos.Any(video => !PlaybackEndpoints.CanPlay(user, video)))
         {
-            await Error(context, 404, "This file is unavailable to your Shoko account.");
+            await Error(context, 404, FileUnavailable);
             return;
         }
 
         if (videos.Length > 1)
         {
-            await Error(context, 400, "Multi-part episodes can't play on the TV yet.");
+            await Error(context, 400, MultiPartEpisode);
             return;
         }
 
+        var targetId = request.TargetId.ValueKind == JsonValueKind.String ? request.TargetId.GetString() : null;
+        await StartVideoCast(context, user!, videos[0]!, request.FileIds[0], targetId);
+    }
+
+    internal static async Task StartVideoCast(HttpContext context, IUser user, IVideo video, int fileId, string? targetId)
+    {
         if (await ReadSettings(context) is not { } settings)
         {
             return;
@@ -114,7 +131,7 @@ internal static class CastEndpoints
         CastRequest cast;
         try
         {
-            cast = await CreateCastRequest(context, settings.LanBaseUrl, user!, videos[0]!, request);
+            cast = await CreateCastRequest(context, settings.LanBaseUrl, user, video, fileId, targetId);
         }
         catch (InvalidOperationException)
         {
@@ -135,7 +152,7 @@ internal static class CastEndpoints
         await WriteState(context, "connecting");
     }
 
-    private static async Task<CastSettings?> ReadSettings(HttpContext context)
+    internal static async Task<CastSettings?> ReadSettings(HttpContext context)
     {
         var settings = context.RequestServices.GetRequiredService<ICastSettingsSource>().Read();
         if (settings is null)
@@ -201,19 +218,18 @@ internal static class CastEndpoints
         return payload;
     }
 
-    private static async Task<CastRequest> CreateCastRequest(HttpContext context, Uri lanBaseUrl, IUser user, IVideo video, StartRequest request)
+    private static async Task<CastRequest> CreateCastRequest(HttpContext context, Uri lanBaseUrl, IUser user,
+        IVideo video, int fileId, string? targetId)
     {
         var services = context.RequestServices;
         var lanPrefix = lanBaseUrl.AbsoluteUri.TrimEnd('/') + Plugin.BasePath;
         var title = PlaybackEndpoints.DisplayFileName(video);
-        var fileIds = request.FileIds;
-        var targetId = request.TargetId.ValueKind == JsonValueKind.String ? request.TargetId.GetString() : null;
-        var streamToken = services.GetRequiredService<PlaybackTokens>().IssueStream(user.LocalID, fileIds[0]);
+        var streamToken = services.GetRequiredService<PlaybackTokens>().IssueStream(user.LocalID, fileId);
         var sessions = services.GetRequiredService<CompletionSessions>();
         await sessions.ProgressGate.WaitAsync(context.RequestAborted);
         try
         {
-            var sessionToken = sessions.Issue(user.LocalID, fileIds);
+            var sessionToken = sessions.Issue(user.LocalID, [fileId]);
             var data = services.GetRequiredService<IUserDataService>();
             var startSeconds = data.GetVideoUserData(video, user)?.ProgressPosition.TotalSeconds ?? 0;
             return new($"{lanPrefix}/stream/{streamToken}/{Uri.EscapeDataString(title)}", title, startSeconds,
@@ -225,7 +241,7 @@ internal static class CastEndpoints
         }
     }
 
-    private static ICastAgent Agent(HttpContext context) => context.RequestServices.GetRequiredService<ICastAgent>();
+    internal static ICastAgent Agent(HttpContext context) => context.RequestServices.GetRequiredService<ICastAgent>();
 
     private static Task WriteState(HttpContext context, string state)
     {
@@ -233,7 +249,7 @@ internal static class CastEndpoints
         return context.Response.WriteAsJsonAsync(new { state }, json, context.RequestAborted);
     }
 
-    private static Task Error(HttpContext context, int status, string error)
+    internal static Task Error(HttpContext context, int status, string error)
     {
         context.Response.StatusCode = status;
         return context.Response.WriteAsJsonAsync(new { error }, json, context.RequestAborted);

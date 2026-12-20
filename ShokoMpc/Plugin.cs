@@ -40,6 +40,7 @@ public sealed class Plugin : IPlugin<Plugin.Configuration>, IPluginServiceRegist
     {
         services.AddSingleton<PlaybackTokens>();
         services.AddSingleton<CompletionSessions>();
+        services.AddSingleton<HubSessions>();
         services.AddSingleton<IStartupFilter, WebUiStartupFilter>();
         services.AddScoped<ICastConfigurationStore, CastConfigurationStore>();
         services.AddScoped<ICastSettingsSource, CastSettingsSource>();
@@ -58,6 +59,17 @@ public sealed class Plugin : IPlugin<Plugin.Configuration>, IPluginServiceRegist
             routes.MapGet(BasePath + "/cast/targets", CastEndpoints.GetTargets).RequireAuthorization();
             routes.MapGet(BasePath + "/cast/settings", CastSettingsEndpoints.Get).RequireAuthorization();
             routes.MapPut(BasePath + "/cast/settings", CastSettingsEndpoints.Put).RequireAuthorization();
+            var hub = routes.MapGroup(BasePath + "/hub");
+            hub.MapPost("/open", HubEndpoints.Open).RequireAuthorization();
+            hub.MapPost("/session", HubEndpoints.Session).AllowAnonymous();
+            hub.MapGet("/continue", HubEndpoints.Continue).AllowAnonymous();
+            hub.MapGet("/series", HubEndpoints.Series).AllowAnonymous();
+            hub.MapGet("/series/{id}", HubEndpoints.SeriesDetail).AllowAnonymous();
+            hub.MapGet("/poster/{id}", HubEndpoints.Poster).AllowAnonymous();
+            hub.MapGet("/targets", HubEndpoints.Targets).AllowAnonymous();
+            hub.MapPost("/cast", HubEndpoints.Start).AllowAnonymous();
+            hub.MapGet("/cast", HubEndpoints.Status).AllowAnonymous();
+            hub.MapDelete("/cast", HubEndpoints.Stop).AllowAnonymous();
             routes.MapPost(BasePath + "/resolve/{token}", PlaybackEndpoints.Resolve);
             routes.MapPost(BasePath + "/complete/{token}/{part:int}", PlaybackEndpoints.Complete);
             routes.MapPost(BasePath + "/progress/{token}/{part:int}", PlaybackEndpoints.Progress);

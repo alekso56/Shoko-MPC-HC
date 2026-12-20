@@ -6,9 +6,10 @@ namespace ShokoMpc.Casting;
 
 public sealed record CastTarget(string Id, string Name, string Kind, bool Available)
 {
-    private static readonly Regex idPattern = new(@"\A(miracast|(dlna|cast):uuid:[0-9A-Za-z-]{8,64})\z");
+    private static readonly Regex idPattern = new(@"\A(miracast|(dlna|cast|hub):uuid:[0-9A-Za-z-]{8,64})\z");
 
     internal static bool IsValidId(string? id) => id is not null && idPattern.IsMatch(id);
+    internal static bool IsHubId(string? id) => id?.StartsWith("hub:", StringComparison.Ordinal) == true;
 }
 
 public sealed record CastRequest(string MediaUrl, string Title, double StartSeconds, string ProgressUrl, string CompleteUrl,
@@ -39,8 +40,10 @@ public interface ICastAgent
     Task<CastStatus> StartAsync(CastRequest request, CancellationToken cancellation);
     Task<CastStatus> GetStatusAsync(CancellationToken cancellation);
     Task<IReadOnlyList<CastTarget>> GetTargetsAsync(CancellationToken cancellation);
+    Task OpenPageAsync(string targetId, Uri url, CancellationToken cancellation);
     Task StopAsync(CancellationToken cancellation);
 }
 
 public sealed class CastAgentUnavailableException(string message) : Exception(message);
 public sealed class CastTargetRejectedException(string message) : Exception(message);
+public sealed class HubUnreachableException(string message) : Exception(message);

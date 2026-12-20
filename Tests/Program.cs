@@ -14,6 +14,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Shoko.Abstractions.Metadata.Enums;
+using Shoko.Abstractions.Metadata.Image;
+using Shoko.Abstractions.Metadata.Services;
 using Shoko.Abstractions.Metadata.Shoko;
 using Shoko.Abstractions.User;
 using Shoko.Abstractions.User.Services;
@@ -41,14 +44,20 @@ var savedWatches = new List<(int File, int User)>();
 var bookmarks = new Dictionary<(int File, int User), double>();
 var positionWrites = 0;
 var series = Stub.Make<IShokoSeries>((_, _) => null);
-var user = Stub.Make<IUser>((m, _) => m.Name switch { "get_LocalID" => 7, "get_IsAdmin" => isAdmin, "IsAllowedToSee" => permitted, _ => null });
+IShokoSeries? hubHiddenSeries = null; // contract v2.3 (CR-12)
+var user = Stub.Make<IUser>((m, a) => m.Name switch { "get_LocalID" => 7, "get_IsAdmin" => isAdmin,
+    "IsAllowedToSee" => permitted && !ReferenceEquals(a![0], hubHiddenSeries), _ => null });
 var video = Stub.Make<IVideo>((m, _) => m.Name switch {
     "get_LocalID" => 9, "get_EarliestKnownName" => "[Group] Show - 01 日本語.mkv", "get_Series" => (IReadOnlyList<IShokoSeries>)new[] { series },
     "GetStream" => new MemoryStream(Encoding.UTF8.GetBytes("0123456789")), _ => null });
 var users = Stub.Make<IUserService>((m, _) => m.Name is "GetUserFromHttpContext" or "GetUserByID" ? user : null);
 var secondVideo = Stub.Make<IVideo>((m, _) => m.Name switch { "get_LocalID" => 10, "get_Series" => (IReadOnlyList<IShokoSeries>)new[] { series }, _ => null });
-var videos = Stub.Make<IVideoService>((m, a) => m.Name == "GetVideoByID" ? (int)a![0]! switch { 9 => video, 10 => secondVideo, _ => null } : null);
+var hubVideos = new Dictionary<int, IVideo>(); // contract v2.3 (CR-12)
+var videos = Stub.Make<IVideoService>((m, a) => m.Name == "GetVideoByID" ? (int)a![0]! switch { 9 => video, 10 => secondVideo, var id => hubVideos.GetValueOrDefault(id) } : null);
+var hubProgress = new List<IVideoUserData>(); // contract v2.3 (CR-12)
 var userData = Stub.Make<IUserDataService>((m, a) => {
+    if (m.Name == "GetVideoUserDataForUser") return ((IUser)a![0]!).LocalID == 7 ? hubProgress.ToArray() : Array.Empty<IVideoUserData>();
+    if (m.Name == "GetEpisodeUserData") return ((IShokoEpisode)a![0]!).GetUserData((IUser)a[1]!);
     if (m.Name == "GetVideoUserData")
     {
         var key = (((IVideo)a![0]!).LocalID, ((IUser)a[1]!).LocalID);
@@ -66,6 +75,57 @@ var userData = Stub.Make<IUserDataService>((m, a) => {
     savedWatches.Add((((IVideo)a![0]!).LocalID, ((IUser)a[1]!).LocalID));
     return Task.FromResult<IVideoUserData>(null!);
 });
+// ---- TVCAST-001 contract v2.3 (CR-12 stage 2) fixtures: the Shoko library as the Hub sees it. ----
+// Stubs answer only the members listed here; the implementation must not need others.
+var hubClock = new FakeClock();
+var hubSessions = new HubSessions(hubClock);
+var hubWatched = new HashSet<int> { 101 };
+var poster = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3 };
+var hubImage = Stub.Make<IImage>((m, _) => m.Name switch { "get_ContentType" => "image/jpeg", "get_IsAvailable" => true,
+    "GetStream" => new MemoryStream(poster), _ => null });
+IShokoEpisode HubEpisode(int id, string title, int number, EpisodeType type, bool hidden, Func<IVideo[]> files, Func<IShokoSeries> owner)
+    => Stub.Make<IShokoEpisode>((m, a) => m.Name switch {
+        "get_LocalID" => id, "get_Title" => title, "get_EpisodeNumber" => number, "get_Type" => type, "get_IsHidden" => hidden,
+        "get_Videos" => (IReadOnlyList<IVideo>)files(), "get_Series" => owner(), "get_ShokoSeriesID" => owner().LocalID,
+        "GetUserData" => Stub.Make<IEpisodeUserData>((p, _) => p.Name == "get_IsWatched" ? hubWatched.Contains(id) : null), _ => null });
+IShokoSeries HubSeries(int id, string title, IImage? image, Func<IShokoEpisode[]> episodes)
+    => Stub.Make<IShokoSeries>((m, _) => m.Name switch {
+        "get_LocalID" => id, "get_Title" => title, "get_PrimaryImage" => image, "get_Episodes" => episodes(), _ => null });
+IVideo HubVideo(int id, string name, Func<IShokoSeries> owner, Func<IShokoEpisode[]> episodes)
+    => Stub.Make<IVideo>((m, _) => m.Name switch {
+        "get_LocalID" => id, "get_EarliestKnownName" => name, "get_Series" => (IReadOnlyList<IShokoSeries>)new[] { owner() },
+        "get_Episodes" => (IReadOnlyList<IShokoEpisode>)episodes(), "GetStream" => new MemoryStream(Encoding.UTF8.GetBytes("0123456789")), _ => null });
+IShokoSeries alpha = null!, beta = null!, gamma = null!;
+IShokoEpisode e101 = null!, e102 = null!, e103 = null!, e150 = null!, e199 = null!, e310 = null!, e990 = null!;
+var v20 = HubVideo(20, "Alpha Show - 02.mkv", () => alpha, () => new[] { e102 });
+var v21 = HubVideo(21, "Zeta - 01.mkv", () => hubHiddenSeries!, () => new[] { e990 });
+var v22 = HubVideo(22, "Gamma - 01.mkv", () => gamma, () => new[] { e310 });
+foreach (var v in new[] { v20, v21, v22 }) hubVideos[v.LocalID] = v;
+e101 = HubEpisode(101, "Beginnings", 1, EpisodeType.Episode, false, () => new[] { video }, () => alpha);
+e102 = HubEpisode(102, "Second Step", 2, EpisodeType.Episode, false, () => new[] { v20 }, () => alpha);
+e103 = HubEpisode(103, "Not Downloaded", 3, EpisodeType.Episode, false, () => Array.Empty<IVideo>(), () => alpha);
+e150 = HubEpisode(150, "Two Part Special", 1, EpisodeType.Special, false, () => new[] { video, v20 }, () => alpha);
+e199 = HubEpisode(199, "Hidden Episode", 4, EpisodeType.Episode, true, () => new[] { v20 }, () => alpha);
+e310 = HubEpisode(310, "Gamma Start", 1, EpisodeType.Episode, false, () => new[] { v22 }, () => gamma);
+e990 = HubEpisode(990, "Secret", 1, EpisodeType.Episode, false, () => new[] { v21 }, () => hubHiddenSeries!);
+alpha = HubSeries(216, "Alpha Show", hubImage, () => new[] { e150, e103, e199, e102, e101 });
+beta = HubSeries(300, "beta Story", null, () => Array.Empty<IShokoEpisode>());
+gamma = HubSeries(301, "Gamma", null, () => new[] { e310 });
+hubHiddenSeries = HubSeries(999, "Zeta", hubImage, () => new[] { e990 });
+var hubAllSeries = new[] { gamma, hubHiddenSeries, alpha, beta };
+var hubAllEpisodes = new[] { e101, e102, e103, e150, e199, e310, e990 };
+var hubMetadata = Stub.Make<IMetadataService>((m, a) => m.Name switch {
+    "GetAllShokoSeries" => hubAllSeries,
+    "GetShokoSeriesByID" => hubAllSeries.FirstOrDefault(s => s.LocalID == (int)a![0]!),
+    "GetShokoEpisodeByID" => hubAllEpisodes.FirstOrDefault(e => e.LocalID == (int)a![0]!),
+    _ => null });
+IVideoUserData HubProgress(IVideo file, double seconds, bool watched, DateTime updated)
+    => Stub.Make<IVideoUserData>((m, _) => m.Name switch {
+        "get_Video" => file, "get_VideoID" => file.LocalID, "get_ProgressPosition" => TimeSpan.FromSeconds(seconds),
+        "get_IsWatched" => watched, "get_LastUpdatedAt" => updated, _ => null });
+var hubNow = DateTime.UtcNow;
+hubProgress.AddRange(new[] { HubProgress(v22, 50, false, hubNow.AddHours(-2)), HubProgress(video, 0, true, hubNow.AddMinutes(-5)),
+    HubProgress(v21, 100, false, hubNow.AddMinutes(-30)), HubProgress(v20, 300, false, hubNow.AddHours(-1)) });
 // TVCAST-001 contract v1: the cast agent and its settings are replaced by fakes, and every log line is captured.
 var castAgent = new FakeCastAgent();
 var castSettings = new FakeCastSettings();
@@ -78,6 +138,7 @@ using var host = await new HostBuilder().ConfigureWebHost(web => web.UseTestServ
     services.AddAuthorization(); Plugin.RegisterServices(services, null!);
     services.AddSingleton<ICastAgent>(castAgent); services.AddSingleton<ICastSettingsSource>(castSettings);
     services.AddSingleton<ICastConfigurationStore>(castStore);
+    services.AddSingleton(hubMetadata); services.AddSingleton(hubSessions); // contract v2.3 (CR-12)
 }).Configure(app => {
     app.UseRouting(); app.UseAuthentication(); app.UseAuthorization(); Plugin.RegisterServices(app, null!);
     app.Run(async c => { c.Response.ContentType = c.Request.Path.StartsWithSegments("/api") ? "application/json" : "text/html";
@@ -465,6 +526,246 @@ Check(unknownTarget is CastTargetRejectedException { Message: "Unknown cast targ
 Check(CastAgentClient.TargetsTimeout == TimeSpan.FromSeconds(10), "agent-client-targets-timeout-10s");
 document = new HttpRequestMessage(HttpMethod.Get, prefix + "/cast/targets");
 Check((await client.SendAsync(document)).StatusCode == HttpStatusCode.Unauthorized, "targets-route-registered-with-auth");
+// ---- TVCAST-001 contract v2.3 (CR-12 stage 2, R32-R36): the Hub page in the plugin. Implementation agents must not edit this section. ----
+const string hubId = "hub:uuid:00000000-0000-4000-8000-000000000002";
+const string otherHubId = "hub:uuid:00000000-0000-4000-8000-000000000003";
+const string expiredText = "This link has expired. Say \"Hey Google, anime\" again.";
+castSettings.Value = new CastSettings(new Uri("http://cast-agent.test:17300/"), agentSecret, new Uri("http://shoko-lan.test:8111/"));
+castAgent.Failure = null; castAgent.PageFailure = null; permitted = true; castAgent.Pages.Clear();
+castAgent.Targets = new[] { new CastTarget("miracast", "Wi-Fi Direct display", "miracast", true),
+    new CastTarget(otherHubId, "Hall display", "hub", false), new CastTarget(kontorId, "Office streamer", "cast", true),
+    new CastTarget(hubId, "Kitchen display", "hub", true), new CastTarget(samsungId, "Living room TV", "dlna", false) };
+async Task<HttpResponseMessage> HubCall(HttpMethod method, string path, object? body = null, string? token = null, bool signedIn = false)
+{
+    var message = new HttpRequestMessage(method, prefix + "/hub/" + path);
+    if (body is not null) message.Content = JsonContent.Create(body);
+    if (token is not null) message.Headers.Add("X-Hub-Token", token);
+    if (signedIn) message.Headers.Add("apikey", "test");
+    return await client.SendAsync(message);
+}
+async Task<JsonElement> JsonOf(HttpResponseMessage reply) => await reply.Content.ReadFromJsonAsync<JsonElement>();
+var codePattern = new System.Text.RegularExpressions.Regex(@"\Ahttp://shoko-lan\.test:8111/api/plugin/ShokoMpc/hub/\?code=([0-9a-f]{32})\z");
+
+// R32: hubs are control screens; the TV lists leave them out.
+var castTargetsJson = await JsonOf(await TargetsCall());
+Check(castTargetsJson.EnumerateArray().Select(t => t.GetProperty("id").GetString()).SequenceEqual(new[] { "miracast", kontorId, samsungId }), "hub-not-in-cast-targets");
+
+// R33: opening the Shoko screen.
+Check((await HubCall(HttpMethod.Post, "open")).StatusCode == HttpStatusCode.Unauthorized && castAgent.Pages.Count == 0, "hub-open-requires-auth");
+castSettings.Value = null;
+response = await HubCall(HttpMethod.Post, "open", signedIn: true);
+Check(response.StatusCode == HttpStatusCode.ServiceUnavailable && await ErrorOf(response) == "Set up TV casting in the plugin settings.", "hub-open-needs-setup");
+castSettings.Value = new CastSettings(new Uri("http://cast-agent.test:17300/"), agentSecret, new Uri("http://shoko-lan.test:8111/"));
+response = await HubCall(HttpMethod.Post, "open", signedIn: true);
+var openText = await response.Content.ReadAsStringAsync();
+var page1 = castAgent.Pages.Single();
+var code1 = codePattern.Match(page1.Url.AbsoluteUri);
+Check(response.StatusCode == HttpStatusCode.OK && JsonDocument.Parse(openText).RootElement.GetProperty("state").GetString() == "sent"
+    && page1.TargetId == hubId && code1.Success && !openText.Contains(code1.Groups[1].Value), "hub-open-sends-page-to-first-available-hub");
+response = await HubCall(HttpMethod.Post, "open", new { hubId = otherHubId }, signedIn: true);
+Check(response.StatusCode == HttpStatusCode.OK && castAgent.Pages.Last().TargetId == otherHubId, "hub-open-chosen-hub");
+var pagesBefore = castAgent.Pages.Count;
+var badHubs = new object[] { kontorId, "miracast", "hub:../x", 5 };
+var badHubsRejected = true;
+foreach (var bad in badHubs)
+{
+    var reply = await HubCall(HttpMethod.Post, "open", new { hubId = bad }, signedIn: true);
+    badHubsRejected &= reply.StatusCode == HttpStatusCode.BadRequest && await ErrorOf(reply) == "Invalid hub request.";
+}
+Check(badHubsRejected && castAgent.Pages.Count == pagesBefore, "hub-open-rejects-non-hub-ids");
+var savedTargets = castAgent.Targets;
+castAgent.Targets = savedTargets.Where(t => t.Kind != "hub").ToArray();
+response = await HubCall(HttpMethod.Post, "open", signedIn: true);
+Check(response.StatusCode == HttpStatusCode.NotFound && await ErrorOf(response) == "No Nest Hub was found." && castAgent.Pages.Count == pagesBefore, "hub-open-without-hub");
+castAgent.Targets = savedTargets.Where(t => t.Id != hubId).ToArray();
+await HubCall(HttpMethod.Post, "open", signedIn: true);
+Check(castAgent.Pages.Last().TargetId == otherHubId, "hub-open-falls-back-to-asleep-hub");
+castAgent.Targets = savedTargets;
+castAgent.PageFailure = new HubUnreachableException("Couldn't reach the Hub.");
+response = await HubCall(HttpMethod.Post, "open", signedIn: true);
+Check(response.StatusCode == HttpStatusCode.BadGateway && await ErrorOf(response) == "Couldn't reach the Hub.", "hub-open-unreachable-502");
+castAgent.PageFailure = new CastAgentUnavailableException("down");
+response = await HubCall(HttpMethod.Post, "open", signedIn: true);
+Check(response.StatusCode == HttpStatusCode.BadGateway && await ErrorOf(response) == "The TV caster is not responding.", "hub-open-agent-down-502");
+castAgent.PageFailure = new CastTargetRejectedException("Unknown cast target.");
+response = await HubCall(HttpMethod.Post, "open", new { hubId = otherHubId }, signedIn: true);
+Check(response.StatusCode == HttpStatusCode.BadRequest && await ErrorOf(response) == "Unknown cast target.", "hub-open-relays-rejection");
+castAgent.PageFailure = null;
+
+// R33 and R36: one-time codes become Hub session tokens.
+castAgent.Pages.Clear();
+await HubCall(HttpMethod.Post, "open", signedIn: true);
+var code = codePattern.Match(castAgent.Pages.Single().Url.AbsoluteUri).Groups[1].Value;
+response = await HubCall(HttpMethod.Post, "session", new { code });
+var sessionText = await response.Content.ReadAsStringAsync();
+var hubToken = JsonDocument.Parse(sessionText).RootElement.GetProperty("token").GetString()!;
+Check(response.StatusCode == HttpStatusCode.OK && System.Text.RegularExpressions.Regex.IsMatch(hubToken, @"\A[0-9a-f]{64}\z"), "hub-session-from-code");
+response = await HubCall(HttpMethod.Post, "session", new { code });
+Check(response.StatusCode == HttpStatusCode.Gone && await ErrorOf(response) == expiredText, "hub-code-single-use");
+castAgent.Pages.Clear();
+await HubCall(HttpMethod.Post, "open", signedIn: true);
+var lateCode = codePattern.Match(castAgent.Pages.Single().Url.AbsoluteUri).Groups[1].Value;
+hubClock.Now = hubClock.Now.AddSeconds(61);
+response = await HubCall(HttpMethod.Post, "session", new { code = lateCode });
+Check(response.StatusCode == HttpStatusCode.Gone && await ErrorOf(response) == expiredText, "hub-code-expires-after-60s");
+var malformedCodes = new object[] { "../../etc", new string('g', 32), 7, "" };
+var malformedRejected = true;
+foreach (var bad in malformedCodes) malformedRejected &= (await HubCall(HttpMethod.Post, "session", new { code = bad })).StatusCode is HttpStatusCode.Gone or HttpStatusCode.BadRequest;
+var notJsonSession = new HttpRequestMessage(HttpMethod.Post, prefix + "/hub/session") { Content = new StringContent("{", Encoding.UTF8, "application/json") };
+Check(malformedRejected && (await client.SendAsync(notJsonSession)).StatusCode == HttpStatusCode.BadRequest, "hub-session-rejects-bad-codes");
+Check((await HubCall(HttpMethod.Get, "continue")).StatusCode == HttpStatusCode.Unauthorized
+    && (await HubCall(HttpMethod.Get, "continue", token: new string('a', 64))).StatusCode == HttpStatusCode.Unauthorized
+    && await ErrorOf(await HubCall(HttpMethod.Get, "continue", token: new string('a', 64))) == expiredText, "hub-data-needs-token");
+Check((await HubCall(HttpMethod.Get, "continue", signedIn: true)).StatusCode == HttpStatusCode.Unauthorized, "hub-data-ignores-shoko-key");
+// A fresh session for the data checks (the one above was minted before the clock moved; it is still valid while used).
+castAgent.Pages.Clear();
+await HubCall(HttpMethod.Post, "open", signedIn: true);
+var token = (await JsonOf(await HubCall(HttpMethod.Post, "session", new { code = codePattern.Match(castAgent.Pages.Single().Url.AbsoluteUri).Groups[1].Value }))).GetProperty("token").GetString()!;
+Check((await HubCall(HttpMethod.Get, "continue", token: hubToken)).StatusCode == HttpStatusCode.Unauthorized, "hub-next-open-ends-older-sessions");
+
+// R34: browsing data for the signed-in user, with permissions applied.
+bookmarks[(20, 7)] = 300; bookmarks[(9, 7)] = 0;
+var cont = await JsonOf(await HubCall(HttpMethod.Get, "continue", token: token));
+Check(cont.GetArrayLength() == 2 && cont[0].GetProperty("episodeId").GetInt32() == 102 && cont[0].GetProperty("seriesId").GetInt32() == 216
+    && cont[0].GetProperty("seriesTitle").GetString() == "Alpha Show" && cont[0].GetProperty("episodeTitle").GetString() == "Second Step"
+    && cont[0].GetProperty("number").GetInt32() == 2 && cont[0].GetProperty("positionSeconds").GetDouble() == 300
+    && cont[1].GetProperty("episodeId").GetInt32() == 310, "hub-continue-watching-newest-first-without-hidden-or-watched");
+var page = await JsonOf(await HubCall(HttpMethod.Get, "series?offset=0&limit=2", token: token));
+Check(page.GetProperty("total").GetInt32() == 3 && page.GetProperty("offset").GetInt32() == 0
+    && page.GetProperty("items").EnumerateArray().Select(s => s.GetProperty("title").GetString()).SequenceEqual(new[] { "Alpha Show", "beta Story" })
+    && page.GetProperty("items")[0].GetProperty("id").GetInt32() == 216 && page.GetProperty("items")[0].GetProperty("poster").GetBoolean()
+    && !page.GetProperty("items")[1].GetProperty("poster").GetBoolean(), "hub-series-sorted-paged-without-hidden");
+page = await JsonOf(await HubCall(HttpMethod.Get, "series?offset=2&limit=2", token: token));
+Check(page.GetProperty("items").EnumerateArray().Select(s => s.GetProperty("id").GetInt32()).SequenceEqual(new[] { 301 }), "hub-series-second-page");
+page = await JsonOf(await HubCall(HttpMethod.Get, "series", token: token));
+Check(page.GetProperty("items").GetArrayLength() == 3, "hub-series-default-page");
+var badPaging = new[] { "series?offset=-1", "series?limit=0", "series?limit=101", "series?offset=x" };
+var badPagingRejected = true;
+foreach (var bad in badPaging) badPagingRejected &= (await HubCall(HttpMethod.Get, bad, token: token)).StatusCode == HttpStatusCode.BadRequest;
+Check(badPagingRejected, "hub-series-rejects-bad-paging");
+var detail = await JsonOf(await HubCall(HttpMethod.Get, "series/216", token: token));
+var episodes = detail.GetProperty("episodes").EnumerateArray().ToArray();
+Check(detail.GetProperty("title").GetString() == "Alpha Show" && detail.GetProperty("poster").GetBoolean()
+    && episodes.Select(e => e.GetProperty("id").GetInt32()).SequenceEqual(new[] { 101, 102, 103, 150 })
+    && episodes[0].GetProperty("watched").GetBoolean() && !episodes[1].GetProperty("watched").GetBoolean()
+    && episodes[1].GetProperty("positionSeconds").GetDouble() == 300 && episodes[1].GetProperty("title").GetString() == "Second Step"
+    && episodes[1].GetProperty("number").GetInt32() == 2 && episodes[1].GetProperty("type").GetString() == "episode"
+    && episodes[3].GetProperty("type").GetString() == "special"
+    && episodes[1].GetProperty("playable").GetBoolean() && !episodes[2].GetProperty("playable").GetBoolean()
+    && detail.GetProperty("nextEpisodeId").GetInt32() == 102, "hub-series-episodes-in-order-with-marks");
+response = await HubCall(HttpMethod.Get, "series/999", token: token);
+Check(response.StatusCode == HttpStatusCode.NotFound && await ErrorOf(response) == "This series is unavailable."
+    && (await HubCall(HttpMethod.Get, "series/12345", token: token)).StatusCode == HttpStatusCode.NotFound, "hub-series-hidden-or-unknown-404");
+response = await HubCall(HttpMethod.Get, "poster/216", token: token);
+Check(response.StatusCode == HttpStatusCode.OK && response.Content.Headers.ContentType?.MediaType == "image/jpeg"
+    && (await response.Content.ReadAsByteArrayAsync()).SequenceEqual(poster), "hub-poster");
+Check((await HubCall(HttpMethod.Get, "poster/300", token: token)).StatusCode == HttpStatusCode.NotFound
+    && (await HubCall(HttpMethod.Get, "poster/999", token: token)).StatusCode == HttpStatusCode.NotFound
+    && (await HubCall(HttpMethod.Get, "poster/216")).StatusCode == HttpStatusCode.Unauthorized, "hub-poster-missing-hidden-or-anonymous");
+var hubTargets = await JsonOf(await HubCall(HttpMethod.Get, "targets", token: token));
+Check(hubTargets.EnumerateArray().Select(t => t.GetProperty("id").GetString()).SequenceEqual(new[] { "miracast", kontorId, samsungId })
+    && hubTargets[1].GetProperty("name").GetString() == "Office streamer" && !hubTargets[2].GetProperty("available").GetBoolean(), "hub-targets-without-hubs");
+
+// R35: casting from the Hub uses the normal cast path for the session's user.
+castAgent.Started.Clear(); bookmarks[(9, 7)] = 15;
+response = await HubCall(HttpMethod.Post, "cast", new { episodeId = 101, targetId = kontorId }, token: token);
+var hubCast = castAgent.Started.SingleOrDefault();
+Check(response.StatusCode == HttpStatusCode.Accepted && (await JsonOf(response)).GetProperty("state").GetString() == "connecting"
+    && hubCast is not null && hubCast.Target == kontorId && hubCast.StartSeconds == 15 && hubCast.Title == "[Group] Show - 01 日本語.mkv"
+    && System.Text.RegularExpressions.Regex.IsMatch(hubCast.MediaUrl, "^" + System.Text.RegularExpressions.Regex.Escape(lanPrefix) + "/stream/[0-9a-f]{64}/")
+    && System.Text.RegularExpressions.Regex.IsMatch(hubCast.ProgressUrl, "^" + System.Text.RegularExpressions.Regex.Escape(lanPrefix) + "/progress/[0-9a-f]{64}/0$"), "hub-cast-starts-normal-cast");
+Check((await Report(new Uri(hubCast!.ProgressUrl).AbsolutePath, 1, 42)).IsSuccessStatusCode && bookmarks[(9, 7)] == 42, "hub-cast-progress-saved-for-user");
+response = await HubCall(HttpMethod.Post, "cast", new { episodeId = 101, targetId = "miracast" }, token: token);
+Check(response.StatusCode == HttpStatusCode.Accepted && castAgent.Started.Last().Target == "miracast", "hub-cast-to-miracast");
+var startedCount = castAgent.Started.Count;
+response = await HubCall(HttpMethod.Post, "cast", new { episodeId = 103, targetId = kontorId }, token: token);
+var noFile = response.StatusCode == HttpStatusCode.NotFound && await ErrorOf(response) == "This episode has no file to play.";
+response = await HubCall(HttpMethod.Post, "cast", new { episodeId = 150, targetId = kontorId }, token: token);
+var multiPart = response.StatusCode == HttpStatusCode.BadRequest && await ErrorOf(response) == "Multi-part episodes can't play on the TV yet.";
+response = await HubCall(HttpMethod.Post, "cast", new { episodeId = 990, targetId = kontorId }, token: token);
+var hiddenEpisode = response.StatusCode == HttpStatusCode.NotFound && await ErrorOf(response) == "This episode is unavailable.";
+response = await HubCall(HttpMethod.Post, "cast", new { episodeId = 199, targetId = kontorId }, token: token);
+var hiddenFlag = response.StatusCode == HttpStatusCode.NotFound;
+Check(noFile && multiPart && hiddenEpisode && hiddenFlag && castAgent.Started.Count == startedCount, "hub-cast-refuses-missing-multipart-or-hidden");
+var badCasts = new object[] { new { episodeId = 101, targetId = hubId }, new { episodeId = 101, targetId = "../x" }, new { episodeId = 101 },
+    new { episodeId = -1, targetId = kontorId }, new { targetId = kontorId } };
+var badCastsRejected = true;
+foreach (var bad in badCasts)
+{
+    var reply = await HubCall(HttpMethod.Post, "cast", bad, token: token);
+    badCastsRejected &= reply.StatusCode == HttpStatusCode.BadRequest && await ErrorOf(reply) == "Invalid hub request.";
+}
+Check(badCastsRejected && castAgent.Started.Count == startedCount, "hub-cast-rejects-bad-requests");
+Check((await HubCall(HttpMethod.Post, "cast", new { episodeId = 101, targetId = kontorId })).StatusCode == HttpStatusCode.Unauthorized
+    && castAgent.Started.Count == startedCount, "hub-cast-needs-token");
+castAgent.Failure = new CastTargetRejectedException("This TV type isn't supported yet.");
+response = await HubCall(HttpMethod.Post, "cast", new { episodeId = 101, targetId = samsungId }, token: token);
+Check(response.StatusCode == HttpStatusCode.BadRequest && await ErrorOf(response) == "This TV type isn't supported yet.", "hub-cast-relays-rejection");
+castAgent.Failure = new CastAgentUnavailableException("down");
+response = await HubCall(HttpMethod.Post, "cast", new { episodeId = 101, targetId = kontorId }, token: token);
+Check(response.StatusCode == HttpStatusCode.BadGateway && await ErrorOf(response) == "The TV caster is not responding.", "hub-cast-agent-down-502");
+castAgent.Failure = null;
+castAgent.Status = new CastStatus(CastState.Playing, "Show - 01.mkv", 61, null, kontorId);
+var hubStatus = await JsonOf(await HubCall(HttpMethod.Get, "cast", token: token));
+Check(hubStatus.GetProperty("state").GetString() == "playing" && hubStatus.GetProperty("positionSeconds").GetDouble() == 61
+    && hubStatus.GetProperty("target").GetString() == kontorId && hubStatus.GetProperty("title").GetString() == "Show - 01.mkv", "hub-cast-status");
+var stopsBefore = castAgent.StopCalls;
+response = await HubCall(HttpMethod.Delete, "cast", token: token);
+Check(response.StatusCode == HttpStatusCode.Accepted && castAgent.StopCalls == stopsBefore + 1
+    && (await HubCall(HttpMethod.Delete, "cast")).StatusCode == HttpStatusCode.Unauthorized && castAgent.StopCalls == stopsBefore + 1, "hub-cast-stop");
+castAgent.Status = new CastStatus(CastState.Idle, null, null, null);
+
+// R36: sessions slide for 4 hours without use, and nothing secret reaches the logs.
+hubClock.Now = hubClock.Now.AddHours(3);
+Check((await HubCall(HttpMethod.Get, "continue", token: token)).StatusCode == HttpStatusCode.OK, "hub-session-kept-while-used");
+hubClock.Now = hubClock.Now.AddHours(4).AddSeconds(1);
+response = await HubCall(HttpMethod.Get, "continue", token: token);
+Check(response.StatusCode == HttpStatusCode.Unauthorized && await ErrorOf(response) == expiredText, "hub-session-expires-after-4h-idle");
+var allLogs = capturedLogs.TextFor("");
+Check(!allLogs.Contains(code) && !allLogs.Contains(token) && !allLogs.Contains(hubToken) && !capturedLogs.TextFor("ShokoMpc").Contains(agentSecret), "hub-logs-have-no-codes-or-tokens");
+
+// The page itself (R34) and its script are served without sign-in and carry no data.
+response = await client.GetAsync(prefix + "/hub/");
+var hubHtml = await response.Content.ReadAsStringAsync();
+Check(response.StatusCode == HttpStatusCode.OK && response.Content.Headers.ContentType?.MediaType == "text/html"
+    && hubHtml.Contains("id=\"hub\"") && hubHtml.Contains("hub.js") && response.Headers.CacheControl?.NoStore == true, "hub-page-served");
+response = await client.GetAsync(prefix + "/hub/hub.js");
+Check(response.StatusCode == HttpStatusCode.OK && response.Content.Headers.ContentType?.MediaType == "text/javascript", "hub-script-served");
+
+// Client side: the agent's page endpoint and hub entries.
+agentHandler.Delay = TimeSpan.Zero;
+agentHandler.Reply = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"state\":\"sent\"}", Encoding.UTF8, "application/json") };
+var pageUrl = new Uri("http://shoko-lan.test:8111/api/plugin/ShokoMpc/hub/?code=" + new string('c', 32));
+await agentClient.OpenPageAsync(hubId, pageUrl, CancellationToken.None);
+var pageCall = agentHandler.Calls.Last();
+var pageJson = JsonDocument.Parse(pageCall.Body).RootElement;
+Check(pageCall.Method == HttpMethod.Post && pageCall.Uri == "http://cast-agent.test:17300/v1/page" && pageCall.Authorization == "Bearer " + agentSecret
+    && pageJson.EnumerateObject().Select(p => p.Name).OrderBy(n => n).SequenceEqual(new[] { "target", "url" })
+    && pageJson.GetProperty("target").GetString() == hubId && pageJson.GetProperty("url").GetString() == pageUrl.AbsoluteUri, "agent-client-open-page");
+async Task<Exception?> PageFailure(HttpStatusCode status, string body)
+{
+    agentHandler.Reply = _ => new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+    try { await agentClient.OpenPageAsync(hubId, pageUrl, CancellationToken.None); return null; }
+    catch (Exception error) { return error; }
+}
+var notScreen = await PageFailure(HttpStatusCode.BadRequest, "{\"error\":\"This device isn't a control screen.\"}");
+var unknownHub = await PageFailure(HttpStatusCode.BadRequest, "{\"error\":\"Unknown cast target.\"}");
+var unreachable = await PageFailure(HttpStatusCode.BadGateway, "{\"error\":\"Couldn't reach the Hub.\"}");
+var agentError = await PageFailure(HttpStatusCode.InternalServerError, "{}");
+Check(notScreen is CastTargetRejectedException { Message: "This device isn't a control screen." }
+    && unknownHub is CastTargetRejectedException { Message: "Unknown cast target." }
+    && unreachable is HubUnreachableException && agentError is CastAgentUnavailableException, "agent-client-page-failures");
+Check(CastAgentClient.PageTimeout == TimeSpan.FromSeconds(25), "agent-client-page-timeout-25s");
+var controlScreen = await StartFailure("{\"error\":\"This device is a control screen.\"}");
+Check(controlScreen is CastTargetRejectedException { Message: "This device is a control screen." }, "agent-client-relays-control-screen");
+agentHandler.Reply = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+    "[{\"id\":\"miracast\",\"name\":\"Wi-Fi Direct display\",\"kind\":\"miracast\",\"available\":true}," +
+    "{\"id\":\"" + hubId + "\",\"name\":\"Kitchen display\",\"kind\":\"hub\",\"available\":true}," +
+    "{\"id\":\"hub:uuid:bad\",\"name\":\"Bad\",\"kind\":\"hub\",\"available\":true}," +
+    "{\"id\":\"" + kontorId + "\",\"name\":\"Kitchen display\",\"kind\":\"hub\",\"available\":true}]", Encoding.UTF8, "application/json") };
+listed = await agentClient.GetTargetsAsync(CancellationToken.None);
+Check(listed.Select(t => (t.Id, t.Kind)).SequenceEqual(new[] { ("miracast", "miracast"), (hubId, "hub") }), "agent-client-keeps-hub-entries");
+Check(registrations.Any(d => d.ServiceType == typeof(HubSessions)), "plugin-registers-hub-sessions");
 Console.WriteLine($"{passed} checks passed. ABI: {typeof(Shoko.Abstractions.Plugin.IPlugin).Assembly.GetName().Version}");
 
 public class FakeClock : TimeProvider { public DateTimeOffset Now = DateTimeOffset.UtcNow; public override DateTimeOffset GetUtcNow() => Now; }
@@ -475,6 +776,10 @@ public class FakeCastAgent : ICastAgent
     public Exception? Failure;
     public CastStatus Status = new(CastState.Idle, null, null, null);
     public IReadOnlyList<CastTarget> Targets = Array.Empty<CastTarget>();
+    public readonly List<(string TargetId, Uri Url)> Pages = new(); // contract v2.3 (CR-12)
+    public Exception? PageFailure;
+    public Task OpenPageAsync(string targetId, Uri url, CancellationToken cancellation)
+    { if (PageFailure is not null) throw PageFailure; Pages.Add((targetId, url)); return Task.CompletedTask; }
     public Task<IReadOnlyList<CastTarget>> GetTargetsAsync(CancellationToken cancellation)
     { if (Failure is not null) throw Failure; return Task.FromResult(Targets); }
     public Task<CastStatus> StartAsync(CastRequest request, CancellationToken cancellation)

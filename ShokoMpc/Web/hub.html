@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shoko on TV</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 20px system-ui, sans-serif;
+      background: #121519;
+      color: #f2f5f8;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; }
+    main {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      padding: 0 24px 20px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 70px;
+      gap: 16px;
+      border-bottom: 1px solid #343e47;
+      color: #b8c7d2;
+    }
+    #message:not(:empty) {
+      padding: 12px 0;
+      color: #ffd8ac;
+    }
+    .view { overflow-y: auto; padding: 0 4px 12px; }
+    h1, h2, p { margin: 16px 0 12px; }
+    h1 { font-size: 1.6rem; }
+    h2 { font-size: 1.15rem; }
+    button {
+      min-height: 48px;
+      min-width: 48px;
+      padding: 8px 14px;
+      border: 1px solid #46535e;
+      border-radius: 8px;
+      background: #222930;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    button:focus-visible { outline: 3px solid #a2e7e6; outline-offset: -4px; }
+    button:disabled { color: #a1acb7; cursor: default; }
+    .episode, .target { text-align: left; }
+    button.next, button.selected { background: #1c3b3d; border-color: #86d8d4; }
+    .mark { display: block; color: #b6d7d8; font-size: .8rem; }
+    #letters {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(48px, 1fr));
+      gap: 4px;
+      margin-bottom: 12px;
+      padding: 4px 0;
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: #121519;
+    }
+    #letters button { padding: 0; }
+    #continue, #series, #episodes, #targets { display: grid; gap: 10px; }
+    #series { grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); }
+    #continue, #targets { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+    .series {
+      align-content: start;
+      display: grid;
+      gap: 8px;
+      padding: 8px;
+      text-align: left;
+      overflow-wrap: anywhere;
+      scroll-margin-top: 116px;
+    }
+    .series img {
+      width: 100%;
+      aspect-ratio: 2 / 3;
+      object-fit: cover;
+      border-radius: 4px;
+      background: #29343e;
+    }
+    .position { font-variant-numeric: tabular-nums; }
+    #stop { border-color: #c98478; margin-top: 12px; }
+  </style>
+  <script src="hub.js" defer></script>
+</head>
+<body>
+  <main id="hub">
+    <header>
+      <strong>Shoko on TV</strong>
+      <button id="back" type="button" hidden>Back</button>
+    </header>
+    <div id="message" role="status"></div>
+    <section id="home" class="view" hidden>
+      <h2>Continue watching</h2>
+      <div id="continue"></div>
+      <h2>Series</h2>
+      <nav id="letters" aria-label="Jump to a letter"></nav>
+      <div id="series"></div>
+    </section>
+    <section id="series-view" class="view" hidden>
+      <h1></h1>
+      <div id="episodes"></div>
+    </section>
+    <section id="picker" class="view" hidden>
+      <h1>Choose a TV</h1>
+      <div id="targets"></div>
+    </section>
+    <section id="now-playing" class="view" hidden>
+      <h1 class="title"></h1>
+      <p class="target-name"></p>
+      <p class="position"></p>
+      <p class="state" role="status"></p>
+      <button id="stop" type="button">■ Stop</button>
+    </section>
+  </main>
+</body>
+</html>

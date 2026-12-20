@@ -15,6 +15,8 @@ public sealed class WebUiStartupFilter : IStartupFilter
     {
         [Plugin.BasePath + "/dashboard"] = ("ShokoMpc.Web.dashboard.html", "text/html; charset=utf-8"),
         [Plugin.BasePath + "/webui.js"] = ("ShokoMpc.Web.webui.js", "text/javascript; charset=utf-8"),
+        [Plugin.BasePath + "/hub/"] = ("ShokoMpc.Web.hub.html", "text/html; charset=utf-8"),
+        [Plugin.BasePath + "/hub/hub.js"] = ("ShokoMpc.Web.hub.js", "text/javascript; charset=utf-8"),
         [Plugin.BasePath + "/Windows-Setup.zip"] = ("ShokoMpc.Windows.Windows-Setup.zip", "application/zip")
     };
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
@@ -28,6 +30,10 @@ public sealed class WebUiStartupFilter : IStartupFilter
                 if (content is null) { c.Response.StatusCode = 404; return; }
                 c.Response.ContentType = asset.Type;
                 c.Response.Headers.CacheControl = "no-store";
+                if (c.Request.Path.StartsWithSegments(Plugin.BasePath + "/hub"))
+                {
+                    c.Response.Headers["Referrer-Policy"] = "no-referrer";
+                }
                 c.Response.Headers["X-Content-Type-Options"] = "nosniff";
                 if (asset.Type == "application/zip")
                 {
