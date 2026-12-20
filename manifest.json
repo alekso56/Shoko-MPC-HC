@@ -14,18 +14,18 @@
   "icon": null,
   "releases": [
     {
-      "version": "0.6.0",
-      "tag": "v0.6.0",
+      "version": "0.7.0",
+      "tag": "v0.7.0",
       "source_revision": null,
       "released_at": "2026-12-20T00:00:00Z",
       "channel": "Stable",
-      "release_notes": "Pick episodes on a Google Nest Hub and cast them to a TV. The cast agent opens a touch page of your Shoko library on the Hub (for example from a Home Assistant voice routine); choose a series, an episode and a TV, and the Hub shows what is playing with a Stop button. Nest Hubs are not listed as TVs. Needs the matching cast agent update. No Windows Setup update needed.",
+      "release_notes": "Playback controls on the Nest Hub: a full-screen Now playing view with the series poster, a progress bar, and large buttons for previous episode, rewind 10 s, pause/resume, skip 30 s and next episode. Works for Google Cast and Wi-Fi Direct casts. Needs the matching cast agent update. No Windows Setup update needed.",
       "archives": [
         {
           "runtime": "any",
           "abstraction": "6.0.0",
-          "url": "https://github.com/alekso56/Shoko-MPC-HC/releases/download/v0.6.0/ShokoMpc-v0.6.0-any.zip",
-          "checksum": "391299064d7a4a21a6c6d80d2a7912c1ba7675c5eb5e77816ca158463773b51d"
+          "url": "https://github.com/alekso56/Shoko-MPC-HC/releases/download/v0.7.0/ShokoMpc-v0.7.0-any.zip",
+          "checksum": "33167845344ca10d87c0307aff8106e3f1bfe3853b2e767e71ae8db6a23fe5ac"
         }
       ]
     }

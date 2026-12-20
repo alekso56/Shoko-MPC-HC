@@ -90,6 +90,10 @@ opens a touch page of your Shoko library on the Hub (POST
 Choose a series, an episode and a TV; the episode plays on that TV and the
 Hub shows what is playing with a Stop button. The Hub never plays video and
 is not listed as a TV. Its link works once, for 60 seconds.
+Since version 0.7.0, the Hub's Now playing screen has large controls:
+previous episode, rewind 10 seconds, pause/resume, skip 30 seconds and next
+episode, over the series poster with a progress bar. They work for Google
+Cast and Wi-Fi Direct casts.
 The browser never receives the agent secret or stream tokens. This release
 needs no Windows Setup update.
 
