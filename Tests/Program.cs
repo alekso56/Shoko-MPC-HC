@@ -766,6 +766,86 @@ agentHandler.Reply = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content =
 listed = await agentClient.GetTargetsAsync(CancellationToken.None);
 Check(listed.Select(t => (t.Id, t.Kind)).SequenceEqual(new[] { ("miracast", "miracast"), (hubId, "hub") }), "agent-client-keeps-hub-entries");
 Check(registrations.Any(d => d.ServiceType == typeof(HubSessions)), "plugin-registers-hub-sessions");
+// ---- TVCAST-001 contract v2.5 (CR-14 stage 2, R43): playback controls from the Hub. Implementation agents must not edit this section. ----
+castAgent.Failure = null; castAgent.ControlFailure = null; castAgent.Controls.Clear();
+castSettings.Value = new CastSettings(new Uri("http://cast-agent.test:17300/"), agentSecret, new Uri("http://shoko-lan.test:8111/"));
+castAgent.Pages.Clear();
+await HubCall(HttpMethod.Post, "open", signedIn: true);
+var controlToken = (await JsonOf(await HubCall(HttpMethod.Post, "session", new { code = codePattern.Match(castAgent.Pages.Single().Url.AbsoluteUri).Groups[1].Value }))).GetProperty("token").GetString()!;
+castAgent.Status = new CastStatus(CastState.Playing, "Show - 01.mkv", 61, null, kontorId, Paused: false, DurationSeconds: 1420);
+var playingStatus = await JsonOf(await HubCall(HttpMethod.Get, "cast", token: controlToken));
+Check(playingStatus.GetProperty("paused").GetBoolean() == false && playingStatus.GetProperty("durationSeconds").GetDouble() == 1420
+    && playingStatus.GetProperty("positionSeconds").GetDouble() == 61, "hub-status-has-paused-and-duration");
+castAgent.Status = new CastStatus(CastState.Playing, "Show - 01.mkv", 61, null, kontorId);
+var olderAgent = await JsonOf(await HubCall(HttpMethod.Get, "cast", token: controlToken));
+Check(olderAgent.GetProperty("paused").GetBoolean() == false && olderAgent.GetProperty("durationSeconds").ValueKind == JsonValueKind.Null,
+    "hub-status-defaults-when-agent-omits-fields");
+
+response = await HubCall(HttpMethod.Post, "cast/control", new { action = "pause" }, token: controlToken);
+var controlReply = await JsonOf(response);
+Check(response.StatusCode == HttpStatusCode.Accepted && castAgent.Controls.Single() == ("pause", (int?)null)
+    && controlReply.GetProperty("paused").GetBoolean() && controlReply.GetProperty("state").GetString() == "playing", "hub-control-pause");
+await HubCall(HttpMethod.Post, "cast/control", new { action = "skip", seconds = -10 }, token: controlToken);
+await HubCall(HttpMethod.Post, "cast/control", new { action = "skip", seconds = 30 }, token: controlToken);
+await HubCall(HttpMethod.Post, "cast/control", new { action = "resume" }, token: controlToken);
+Check(castAgent.Controls.SequenceEqual(new (string, int?)[] { ("pause", null), ("skip", -10), ("skip", 30), ("resume", null) }), "hub-control-skip-and-resume");
+var controlsBefore = castAgent.Controls.Count;
+var badControls = new object[] { new { action = "stop" }, new { action = "skip" }, new { action = "skip", seconds = 0 },
+    new { action = "skip", seconds = 601 }, new { action = "skip", seconds = 1.5 }, new { action = "pause", seconds = 5 }, new { seconds = 5 } };
+var badControlsRejected = true;
+foreach (var bad in badControls)
+{
+    var reply = await HubCall(HttpMethod.Post, "cast/control", bad, token: controlToken);
+    badControlsRejected &= reply.StatusCode == HttpStatusCode.BadRequest && await ErrorOf(reply) == "Invalid hub request.";
+}
+Check(badControlsRejected && castAgent.Controls.Count == controlsBefore, "hub-control-rejects-bad-requests");
+Check((await HubCall(HttpMethod.Post, "cast/control", new { action = "pause" })).StatusCode == HttpStatusCode.Unauthorized
+    && castAgent.Controls.Count == controlsBefore, "hub-control-needs-token");
+castAgent.ControlFailure = new CastControlRejectedException(409, "Nothing is playing.");
+response = await HubCall(HttpMethod.Post, "cast/control", new { action = "pause" }, token: controlToken);
+Check(response.StatusCode == HttpStatusCode.Conflict && await ErrorOf(response) == "Nothing is playing.", "hub-control-nothing-playing-409");
+castAgent.ControlFailure = new CastControlRejectedException(400, "This TV can't do that.");
+response = await HubCall(HttpMethod.Post, "cast/control", new { action = "skip", seconds = 30 }, token: controlToken);
+Check(response.StatusCode == HttpStatusCode.BadRequest && await ErrorOf(response) == "This TV can't do that.", "hub-control-unsupported-400");
+castAgent.ControlFailure = new CastAgentUnavailableException("down");
+response = await HubCall(HttpMethod.Post, "cast/control", new { action = "pause" }, token: controlToken);
+Check(response.StatusCode == HttpStatusCode.BadGateway && await ErrorOf(response) == "The TV caster is not responding.", "hub-control-agent-down-502");
+castAgent.ControlFailure = null;
+castAgent.Status = new CastStatus(CastState.Idle, null, null, null);
+
+// Client side: POST /v1/cast/control.
+agentHandler.Delay = TimeSpan.Zero;
+agentHandler.Reply = _ => new HttpResponseMessage(HttpStatusCode.Accepted) { Content = new StringContent(
+    "{\"state\":\"playing\",\"title\":\"T\",\"positionSeconds\":51,\"paused\":true,\"durationSeconds\":1420,\"target\":\"" + kontorId + "\"}",
+    Encoding.UTF8, "application/json") };
+var controlled = await agentClient.ControlAsync("skip", -10, CancellationToken.None);
+var controlCall = agentHandler.Calls.Last();
+var controlJson = JsonDocument.Parse(controlCall.Body).RootElement;
+Check(controlCall.Method == HttpMethod.Post && controlCall.Uri == "http://cast-agent.test:17300/v1/cast/control"
+    && controlCall.Authorization == "Bearer " + agentSecret
+    && controlJson.EnumerateObject().Select(p => p.Name).OrderBy(n => n).SequenceEqual(new[] { "action", "seconds" })
+    && controlJson.GetProperty("action").GetString() == "skip" && controlJson.GetProperty("seconds").GetInt32() == -10
+    && controlled.Paused == true && controlled.DurationSeconds == 1420 && controlled.PositionSeconds == 51, "agent-client-control");
+await agentClient.ControlAsync("pause", null, CancellationToken.None);
+Check(JsonDocument.Parse(agentHandler.Calls.Last().Body).RootElement.EnumerateObject().Select(p => p.Name).SequenceEqual(new[] { "action" }),
+    "agent-client-control-without-seconds");
+async Task<Exception?> ControlFailure(HttpStatusCode status, string body)
+{
+    agentHandler.Reply = _ => new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+    try { await agentClient.ControlAsync("pause", null, CancellationToken.None); return null; }
+    catch (Exception error) { return error; }
+}
+var nothing = await ControlFailure(HttpStatusCode.Conflict, "{\"error\":\"Nothing is playing.\"}");
+var cannot = await ControlFailure(HttpStatusCode.BadRequest, "{\"error\":\"This TV can't do that.\"}");
+var invalid = await ControlFailure(HttpStatusCode.BadRequest, "{\"error\":\"Invalid control request.\"}");
+var serverError = await ControlFailure(HttpStatusCode.InternalServerError, "{}");
+Check(nothing is CastControlRejectedException { Status: 409, Message: "Nothing is playing." }
+    && cannot is CastControlRejectedException { Status: 400, Message: "This TV can't do that." }
+    && invalid is CastAgentUnavailableException && serverError is CastAgentUnavailableException, "agent-client-control-failures");
+agentHandler.Reply = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+    "{\"state\":\"playing\",\"title\":\"T\",\"positionSeconds\":3}", Encoding.UTF8, "application/json") };
+var oldShape = await agentClient.GetStatusAsync(CancellationToken.None);
+Check(oldShape.Paused is null && oldShape.DurationSeconds is null && oldShape.State == CastState.Playing, "agent-client-status-without-new-fields");
 Console.WriteLine($"{passed} checks passed. ABI: {typeof(Shoko.Abstractions.Plugin.IPlugin).Assembly.GetName().Version}");
 
 public class FakeClock : TimeProvider { public DateTimeOffset Now = DateTimeOffset.UtcNow; public override DateTimeOffset GetUtcNow() => Now; }
@@ -778,6 +858,14 @@ public class FakeCastAgent : ICastAgent
     public IReadOnlyList<CastTarget> Targets = Array.Empty<CastTarget>();
     public readonly List<(string TargetId, Uri Url)> Pages = new(); // contract v2.3 (CR-12)
     public Exception? PageFailure;
+    public readonly List<(string Action, int? Seconds)> Controls = new(); // contract v2.5 (CR-14)
+    public Exception? ControlFailure;
+    public Task<CastStatus> ControlAsync(string action, int? seconds, CancellationToken cancellation)
+    {
+        if (ControlFailure is not null) throw ControlFailure;
+        Controls.Add((action, seconds));
+        return Task.FromResult(Status with { Paused = action == "pause" ? true : action == "resume" ? false : Status.Paused });
+    }
     public Task OpenPageAsync(string targetId, Uri url, CancellationToken cancellation)
     { if (PageFailure is not null) throw PageFailure; Pages.Add((targetId, url)); return Task.CompletedTask; }
     public Task<IReadOnlyList<CastTarget>> GetTargetsAsync(CancellationToken cancellation)

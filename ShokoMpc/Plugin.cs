@@ -70,6 +70,7 @@ public sealed class Plugin : IPlugin<Plugin.Configuration>, IPluginServiceRegist
             hub.MapPost("/cast", HubEndpoints.Start).AllowAnonymous();
             hub.MapGet("/cast", HubEndpoints.Status).AllowAnonymous();
             hub.MapDelete("/cast", HubEndpoints.Stop).AllowAnonymous();
+            hub.MapPost("/cast/control", HubEndpoints.Control).AllowAnonymous();
             routes.MapPost(BasePath + "/resolve/{token}", PlaybackEndpoints.Resolve);
             routes.MapPost(BasePath + "/complete/{token}/{part:int}", PlaybackEndpoints.Complete);
             routes.MapPost(BasePath + "/progress/{token}/{part:int}", PlaybackEndpoints.Progress);

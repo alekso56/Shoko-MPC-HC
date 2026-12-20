@@ -27,6 +27,7 @@ internal static class HubEndpoints
     public static Task Targets(HttpContext context) => WithSession(context, (c, _) => CastEndpoints.WriteTargets(c));
     public static Task Status(HttpContext context) => WithSession(context, (c, _) => CastEndpoints.WriteStatus(c));
     public static Task Stop(HttpContext context) => WithSession(context, (c, _) => CastEndpoints.StopCast(c));
+    public static Task Control(HttpContext context) => WithSession(context, (c, _) => ControlCast(c));
 
     private static async Task OpenPage(HttpContext context)
     {
@@ -279,6 +280,55 @@ internal static class HubEndpoints
         }
 
         await CastEndpoints.StartVideoCast(context, user, video, video.LocalID, targetId);
+    }
+
+    private static async Task ControlCast(HttpContext context)
+    {
+        if (await ReadBody(context) is not { } body)
+        {
+            return;
+        }
+
+        var action = StringProperty(body, "action");
+        if (action is not ("pause" or "resume" or "skip"))
+        {
+            await CastEndpoints.Error(context, 400, InvalidRequest);
+            return;
+        }
+
+        var fields = body.EnumerateObject().Count();
+        int? seconds = null;
+        if (action == "skip" && fields == 2 && body.TryGetProperty("seconds", out var value) &&
+            value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var offset) &&
+            offset is >= -600 and <= 600 and not 0)
+        {
+            seconds = offset;
+        }
+
+        if (action == "skip" ? seconds is null : fields != 1)
+        {
+            await CastEndpoints.Error(context, 400, InvalidRequest);
+            return;
+        }
+
+        if (await CastEndpoints.ReadSettings(context) is not { } settings)
+        {
+            return;
+        }
+
+        CastStatus status;
+        try
+        {
+            status = await CastEndpoints.Agent(context).ControlAsync(action, seconds, context.RequestAborted);
+        }
+        catch (CastControlRejectedException error)
+        {
+            await CastEndpoints.Error(context, error.Status, error.Message);
+            return;
+        }
+
+        context.Response.StatusCode = 202;
+        await CastEndpoints.WriteStatus(context, status, settings);
     }
 
     private static async Task<JsonElement?> ReadBody(HttpContext context, bool allowEmpty = false)

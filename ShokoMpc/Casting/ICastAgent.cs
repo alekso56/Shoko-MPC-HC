@@ -18,7 +18,9 @@ public sealed record CastRequest(string MediaUrl, string Title, double StartSeco
 public enum CastState { Idle, Connecting, Playing, Stopping, Error }
 
 public sealed record CastStatus([property: JsonRequired] CastState State, string? Title, double? PositionSeconds, string? Error,
-    [property: JsonPropertyName("target"), JsonConverter(typeof(CastStatus.TargetConverter))] string? Target = null)
+    [property: JsonPropertyName("target"), JsonConverter(typeof(CastStatus.TargetConverter))] string? Target = null,
+    [property: JsonPropertyName("paused")] bool? Paused = null,
+    [property: JsonPropertyName("durationSeconds")] double? DurationSeconds = null)
 {
     internal sealed class TargetConverter : JsonConverter<string>
     {
@@ -39,6 +41,7 @@ public interface ICastAgent
 {
     Task<CastStatus> StartAsync(CastRequest request, CancellationToken cancellation);
     Task<CastStatus> GetStatusAsync(CancellationToken cancellation);
+    Task<CastStatus> ControlAsync(string action, int? seconds, CancellationToken cancellation);
     Task<IReadOnlyList<CastTarget>> GetTargetsAsync(CancellationToken cancellation);
     Task OpenPageAsync(string targetId, Uri url, CancellationToken cancellation);
     Task StopAsync(CancellationToken cancellation);
@@ -47,3 +50,8 @@ public interface ICastAgent
 public sealed class CastAgentUnavailableException(string message) : Exception(message);
 public sealed class CastTargetRejectedException(string message) : Exception(message);
 public sealed class HubUnreachableException(string message) : Exception(message);
+
+public sealed class CastControlRejectedException(int status, string message) : Exception(message)
+{
+    public int Status { get; } = status;
+}

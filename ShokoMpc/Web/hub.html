@@ -85,8 +85,174 @@
       border-radius: 4px;
       background: #29343e;
     }
-    .position { font-variant-numeric: tabular-nums; }
-    #stop { border-color: #c98478; margin-top: 12px; }
+    #hub.showing-now-playing header { display: none; }
+    .showing-now-playing #message:not(:empty) {
+      position: fixed;
+      z-index: 2;
+      top: 12px;
+      left: 50%;
+      width: max-content;
+      max-width: calc(100% - 32px);
+      transform: translateX(-50%);
+      padding: 8px 20px;
+      border: 1px solid #967263;
+      border-radius: 16px;
+      background: #2d211e;
+      text-align: center;
+    }
+    #now-playing {
+      --accent: #8ef0d9;
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      isolation: isolate;
+      display: flex;
+      padding: 54px 32px 26px;
+      background: radial-gradient(ellipse at 76% 10%, #284250, #101621 70%);
+    }
+    #now-playing .backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: -2;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 35%;
+      filter: blur(16px);
+      transform: scale(1.08);
+      pointer-events: none;
+    }
+    #now-playing::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      background: linear-gradient(160deg, rgba(5, 12, 25, .62), rgba(8, 13, 23, .87) 58%, #080d17);
+      pointer-events: none;
+    }
+    .playback-panel {
+      width: min(100%, 820px);
+      margin: auto;
+    }
+    .playback-details {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 18px;
+      margin-top: 10px;
+    }
+    #now-playing .state, .tv {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0;
+      padding: 7px 15px;
+      border: 1px solid rgba(230, 243, 255, .25);
+      border-radius: 100px;
+      background: rgba(12, 21, 31, .56);
+      color: #e7f0f5;
+      font-size: 20px;
+      font-weight: 650;
+    }
+    .tv svg { width: 25px; height: 25px; flex: none; }
+    .target-name { overflow-wrap: anywhere; }
+    #now-playing.paused .state {
+      background: #ffdcab;
+      border-color: #ffdcab;
+      color: #302012;
+    }
+    #now-playing .title {
+      margin: 12px 0 0;
+      font-size: 50px;
+      font-weight: 800;
+      line-height: 1.06;
+      overflow-wrap: anywhere;
+    }
+    #now-playing .series-name {
+      margin: 0;
+      color: #e0e8ee;
+      font-size: 26px;
+      line-height: 1.2;
+      overflow-wrap: anywhere;
+    }
+    .timeline { margin-top: 25px; }
+    .progress {
+      height: 12px;
+      overflow: hidden;
+      border-radius: 100px;
+      background: rgba(222, 238, 251, .25);
+    }
+    .progress-fill {
+      width: 0;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--accent);
+      transition: width .22s ease-out;
+    }
+    .times {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 6px;
+      font-size: 22px;
+      font-variant-numeric: tabular-nums;
+    }
+    .primary-controls, .secondary-controls {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+    }
+    .primary-controls {
+      justify-content: safe center;
+      margin-top: 14px;
+      padding: 4px 0;
+      overflow-x: auto;
+    }
+    .primary-controls button {
+      display: grid;
+      place-items: center;
+      flex: none;
+      min-width: 96px;
+      min-height: 96px;
+      border-radius: 50%;
+      background: rgba(220, 240, 255, .11);
+      border-color: rgba(220, 240, 255, .32);
+      transition: transform .12s, background-color .12s, opacity .12s;
+    }
+    .primary-controls svg { width: 46px; height: 46px; }
+    #play-pause {
+      min-width: 120px;
+      min-height: 120px;
+      color: #0b2923;
+      background: var(--accent);
+      border-color: var(--accent);
+      box-shadow: 0 6px 22px rgba(66, 221, 184, .24);
+    }
+    #play-pause svg { width: 50px; height: 50px; }
+    #play-pause:focus-visible { outline-color: #0b2923; }
+    #now-playing:not(.paused) .resume-icon,
+    #now-playing.paused .pause-icon { display: none; }
+    .primary-controls button:disabled, .secondary-controls button:disabled { opacity: .44; }
+    #now-playing button:active:not(:disabled), #now-playing button[aria-busy="true"] {
+      transform: scale(.92);
+      opacity: .68;
+    }
+    .secondary-controls { margin-top: 10px; }
+    .secondary-controls button {
+      min-width: 104px;
+      border-radius: 100px;
+      background: rgba(12, 21, 31, .72);
+      border-color: rgba(220, 240, 255, .32);
+    }
+    #stop { border-color: #c98478; }
+    @media (max-width: 600px) {
+      #now-playing { padding-inline: 16px; }
+      #now-playing .title { font-size: 40px; }
+      .primary-controls { gap: 8px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .primary-controls button, .progress-fill { transition: none; }
+    }
   </style>
   <script src="hub.js" defer></script>
 </head>
@@ -94,7 +260,7 @@
   <main id="hub">
     <header>
       <strong>Shoko on TV</strong>
-      <button id="back" type="button" hidden>Back</button>
+      <button id="back" type="button" aria-label="Back" hidden>Back</button>
     </header>
     <div id="message" role="status"></div>
     <section id="home" class="view" hidden>
@@ -112,12 +278,69 @@
       <h1>Choose a TV</h1>
       <div id="targets"></div>
     </section>
-    <section id="now-playing" class="view" hidden>
-      <h1 class="title"></h1>
-      <p class="target-name"></p>
-      <p class="position"></p>
-      <p class="state" role="status"></p>
-      <button id="stop" type="button">■ Stop</button>
+    <section id="now-playing" class="view" aria-labelledby="episode-title" hidden>
+      <img class="backdrop" alt="" hidden>
+      <div class="playback-panel">
+        <p class="state" role="status"></p>
+        <h1 id="episode-title" class="title"></h1>
+        <div class="playback-details">
+          <p class="series-name"></p>
+          <p class="tv">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <rect x="2" y="4" width="20" height="13" rx="2"/>
+              <path d="M8 21h8m-4-4v4" stroke-linecap="round"/>
+            </svg>
+            <span class="target-name"></span>
+          </p>
+        </div>
+        <div class="timeline">
+          <div class="progress" role="progressbar" aria-label="Playback progress" aria-valuemin="0">
+            <div class="progress-fill"></div>
+          </div>
+          <div class="times">
+            <span class="position"></span>
+            <span class="total"></span>
+          </div>
+        </div>
+        <div class="primary-controls" role="group" aria-label="Playback controls">
+          <button id="prev" type="button" aria-label="Previous episode">
+            <svg viewBox="0 0 48 48" fill="currentColor" aria-hidden="true">
+              <rect x="9" y="12" width="4" height="24" rx="1"/>
+              <path d="M27 12v24L13 24zm13 0v24L26 24z"/>
+            </svg>
+          </button>
+          <button id="rewind" type="button" aria-label="Rewind 10 seconds">
+            <svg viewBox="0 0 48 48" aria-hidden="true">
+              <path d="M9 17a17 17 0 1 1-1 11m1-20v9h9" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+              <text x="24" y="31" fill="currentColor" text-anchor="middle" font-size="16" font-weight="750">10</text>
+            </svg>
+          </button>
+          <button id="play-pause" type="button" aria-label="Pause">
+            <svg class="pause-icon" viewBox="0 0 48 48" fill="currentColor" aria-hidden="true">
+              <rect x="11" y="8" width="9" height="32" rx="2"/>
+              <rect x="28" y="8" width="9" height="32" rx="2"/>
+            </svg>
+            <svg class="resume-icon" viewBox="0 0 48 48" fill="currentColor" aria-hidden="true">
+              <path d="M14 9q-2-1-2 2v26q0 3 2 2l25-13q3-2 0-4z"/>
+            </svg>
+          </button>
+          <button id="forward" type="button" aria-label="Skip forward 30 seconds">
+            <svg viewBox="0 0 48 48" aria-hidden="true">
+              <path d="M9 17a17 17 0 1 1-1 11m1-20v9h9" transform="translate(48 0) scale(-1 1)" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+              <text x="24" y="31" fill="currentColor" text-anchor="middle" font-size="16" font-weight="750">30</text>
+            </svg>
+          </button>
+          <button id="next" type="button" aria-label="Next episode">
+            <svg viewBox="0 0 48 48" fill="currentColor" aria-hidden="true">
+              <rect x="35" y="12" width="4" height="24" rx="1"/>
+              <path d="M8 12v24l14-12zm13 0v24l14-12z"/>
+            </svg>
+          </button>
+        </div>
+        <div class="secondary-controls">
+          <button id="stop" type="button" aria-label="Stop">■ Stop</button>
+        </div>
+      </div>
     </section>
   </main>
 </body>

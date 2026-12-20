@@ -15,6 +15,7 @@ public sealed class CastAgentClient(HttpClient client, ICastSettingsSource setti
     internal const string UnavailableMessage = "The TV caster is not responding.";
     internal const string HubUnreachableMessage = "Couldn't reach the Hub.";
     private const string PagePath = "/v1/page";
+    private const string ControlPath = "/v1/cast/control";
     private static readonly JsonSerializerOptions json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter<CastState>(JsonNamingPolicy.CamelCase, allowIntegerValues: false) }
@@ -25,6 +26,13 @@ public sealed class CastAgentClient(HttpClient client, ICastSettingsSource setti
 
     public async Task<CastStatus> GetStatusAsync(CancellationToken cancellation)
         => await SendAsync<CastStatus>(HttpMethod.Get, null, cancellation) ?? throw new CastAgentUnavailableException(UnavailableMessage);
+
+    public async Task<CastStatus> ControlAsync(string action, int? seconds, CancellationToken cancellation)
+    {
+        object request = seconds is { } value ? new { action, seconds = value } : new { action };
+        return await SendAsync<CastStatus>(HttpMethod.Post, request, cancellation, ControlPath)
+            ?? throw new CastAgentUnavailableException(UnavailableMessage);
+    }
 
     public async Task<IReadOnlyList<CastTarget>> GetTargetsAsync(CancellationToken cancellation)
     {
@@ -111,7 +119,24 @@ public sealed class CastAgentClient(HttpClient client, ICastSettingsSource setti
                 throw new CastAgentUnavailableException(UnavailableMessage);
             }
 
-            if (method == HttpMethod.Post && response.StatusCode == HttpStatusCode.BadRequest)
+            if (path == ControlPath)
+            {
+                if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest)
+                {
+                    var error = await ReadError(response, deadline.Token);
+                    if ((response.StatusCode, error) is (HttpStatusCode.Conflict, "Nothing is playing.")
+                        or (HttpStatusCode.BadRequest, "This TV can't do that."))
+                    {
+                        throw new CastControlRejectedException((int)response.StatusCode, error);
+                    }
+                }
+
+                if (response.StatusCode != HttpStatusCode.Accepted)
+                {
+                    throw new CastAgentUnavailableException(UnavailableMessage);
+                }
+            }
+            else if (method == HttpMethod.Post && response.StatusCode == HttpStatusCode.BadRequest)
             {
                 var rejection = await ReadError(response, deadline.Token);
                 if (rejection is "Unknown cast target." or "This TV type isn't supported yet." or "This device is a control screen.")

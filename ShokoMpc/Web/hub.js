@@ -13,16 +13,29 @@
   const targets = byId("targets");
   const nowPlaying = byId("now-playing");
   const back = byId("back");
+  const header = back.parentElement;
+  const backdrop = nowPlaying.querySelector(".backdrop");
+  const prev = byId("prev");
+  const rewind = byId("rewind");
+  const playPause = byId("play-pause");
+  const forward = byId("forward");
+  const next = byId("next");
   const stop = byId("stop");
+  const progress = nowPlaying.querySelector(".progress");
+  const progressFill = nowPlaying.querySelector(".progress-fill");
   const position = nowPlaying.querySelector(".position");
+  const total = nowPlaying.querySelector(".total");
   const state = nowPlaying.querySelector(".state");
   const previousViews = [];
+  const posters = new Map();
   let view;
   let viewRevision = 0;
   let token = null;
   let rememberedTarget = null;
   let stopPolling = null;
   let startingCast = false;
+  let playback;
+  let playbackBusy = false;
 
   async function request(path, { method = "GET", payload } = {}) {
     const headers = {};
@@ -85,6 +98,9 @@
     view = next;
     view.hidden = false;
     ++viewRevision;
+    const showingNowPlaying = view === nowPlaying;
+    byId("hub").classList.toggle("showing-now-playing", showingNowPlaying);
+    (showingNowPlaying ? stop.parentElement : header).append(back);
     back.hidden = previousViews.length === 0;
   }
 
@@ -125,7 +141,7 @@
     seriesView.querySelector("h1").textContent = detail.title;
     const controls = detail.episodes.map(episode => {
       const label = episode.type === "episode" ? episode.number : episode.type + " " + episode.number;
-      const control = button(label + " · " + episode.title, "episode", () => openPicker(episode));
+      const control = button(label + " · " + episode.title, "episode", () => openPicker(episode, detail.id, detail));
       control.disabled = !episode.playable;
       if (episode.watched) {
         control.classList.add("watched");
@@ -144,14 +160,14 @@
     visit(seriesView);
   }
 
-  async function openPicker(episode) {
+  async function openPicker(episode, seriesId, detail) {
     const revision = ++viewRevision;
     const availableTargets = await (await request("targets")).json();
     if (revision !== viewRevision) return;
 
     targets.replaceChildren(...availableTargets.map(target => {
       const label = target.name + (target.available ? "" : " (asleep)");
-      const control = button(label, "target", () => castEpisode(episode, target));
+      const control = button(label, "target", () => castEpisode(episode, target, seriesId, detail));
       control.dataset.targetId = target.id;
       control.classList.toggle("selected", target.id === rememberedTarget);
       return control;
@@ -160,7 +176,12 @@
     visit(picker);
   }
 
-  async function castEpisode(episode, target) {
+  async function postCast(episode, target) {
+    const reply = await request("cast", { method: "POST", payload: { episodeId: episode.id, targetId: target.id } });
+    if (reply.status !== 202) throw new Error("Shoko couldn't start the cast.");
+  }
+
+  async function castEpisode(episode, target, seriesId, detail) {
     if (startingCast) return;
     startingCast = true;
     const revision = viewRevision;
@@ -175,19 +196,86 @@
         message.textContent = "Couldn't remember this TV after closing the page.";
       }
 
-      const reply = await request("cast", { method: "POST", payload: { episodeId: episode.id, targetId: target.id } });
-      if (reply.status !== 202) throw new Error("Shoko couldn't start the cast.");
+      detail ??= await (await request("series/" + seriesId)).json();
       if (revision !== viewRevision) return;
-      nowPlaying.querySelector(".title").textContent = episode.title;
-      nowPlaying.querySelector(".target-name").textContent = target.name;
-      position.textContent = formatTime(episode.positionSeconds || 0);
-      state.textContent = "Connecting…";
-      stop.disabled = false;
+      await postCast(episode, target);
+      if (revision !== viewRevision) return;
+
+      backdrop.hidden = true;
+      backdrop.removeAttribute("src");
+      showCast(episode, target, detail);
       visit(nowPlaying);
       pollCast();
+      if (detail.poster) {
+        const castView = viewRevision;
+        void run(async () => {
+          const url = await posterUrl(seriesId);
+          if (castView !== viewRevision) return;
+          backdrop.src = url;
+          backdrop.hidden = false;
+        });
+      }
     } finally {
       startingCast = false;
     }
+  }
+
+  function showCast(episode, target, detail) {
+    const playable = detail.episodes.filter(item => item.playable);
+    const index = playable.findIndex(item => item.id === episode.id);
+    playback = {
+      target, detail, positionSeconds: episode.positionSeconds || 0,
+      previous: playable[index - 1],
+      next: index >= 0 ? playable[index + 1] : undefined
+    };
+    nowPlaying.querySelector(".title").textContent = episode.title;
+    nowPlaying.querySelector(".series-name").textContent = detail.title;
+    nowPlaying.querySelector(".target-name").textContent = target.name;
+    renderStatus({ state: "connecting" });
+  }
+
+  function updatePlaybackControls() {
+    const canControl = playback.state === "playing" && !playbackBusy;
+    prev.disabled = playbackBusy || !playback.previous;
+    next.disabled = playbackBusy || !playback.next;
+    playPause.disabled = rewind.disabled = forward.disabled = !canControl;
+    stop.disabled = playbackBusy || !["playing", "connecting"].includes(playback.state);
+    back.disabled = playbackBusy;
+  }
+
+  function renderStatus(status) {
+    playback.state = status.state;
+    playback.paused = status.state === "playing" && status.paused === true;
+    if (Number.isFinite(status.positionSeconds) && status.positionSeconds >= 0) {
+      playback.positionSeconds = status.positionSeconds;
+    }
+    const elapsed = Math.floor(playback.positionSeconds);
+    const duration = Number.isFinite(status.durationSeconds) ? Math.floor(status.durationSeconds) : 0;
+    position.textContent = formatTime(elapsed);
+    total.textContent = duration > 0 ? formatTime(duration) : "—";
+    if (duration > 0) {
+      progress.setAttribute("aria-valuenow", Math.min(elapsed, duration));
+      progress.setAttribute("aria-valuemax", duration);
+      progress.setAttribute("aria-valuetext", position.textContent + " of " + total.textContent);
+    } else {
+      progress.removeAttribute("aria-valuenow");
+      progress.removeAttribute("aria-valuemax");
+      progress.removeAttribute("aria-valuetext");
+    }
+    progressFill.style.width = duration > 0 ? Math.min(100, elapsed * 100 / duration) + "%" : "0";
+
+    nowPlaying.classList.toggle("paused", playback.paused);
+    playPause.setAttribute("aria-label", playback.paused ? "Resume" : "Pause");
+    const stateText = {
+      idle: playback.stopped ? "Stopped." : status.error || "The cast has ended.",
+      error: status.error || "The cast has ended.",
+      connecting: "Connecting…",
+      playing: playback.paused ? "Paused" : "Playing",
+      stopping: "Stopping…"
+    };
+    const label = stateText[status.state];
+    if (state.textContent !== label) state.textContent = label;
+    updatePlaybackControls();
   }
 
   function pollCast() {
@@ -203,16 +291,11 @@
       try {
         const status = await (await request("cast")).json();
         if (!active) return;
-        if (Number.isFinite(status.positionSeconds) && status.positionSeconds >= 0) {
-          position.textContent = formatTime(status.positionSeconds);
-        }
+        renderStatus(status);
         if (status.state === "idle" || status.state === "error") {
-          state.textContent = status.error || "The cast has ended.";
-          stop.disabled = true;
           stopPolling();
           return;
         }
-        state.textContent = { connecting: "Connecting…", playing: "Playing", stopping: "Stopping…" }[status.state];
       } catch (error) {
         if (active || !token) message.textContent = error.message;
       }
@@ -222,29 +305,63 @@
     void poll();
   }
 
-  stop.addEventListener("click", () => void run(async () => {
-    message.textContent = "";
-    const revision = viewRevision;
-    stop.disabled = true;
-    stopPolling?.();
-    try {
-      await request("cast", { method: "DELETE" });
-      if (revision === viewRevision) state.textContent = "Stopped.";
-    } catch (error) {
-      if (revision === viewRevision && token) {
-        stop.disabled = false;
-        pollCast();
+  function playbackAction(control, action) {
+    control.addEventListener("click", () => void run(async () => {
+      message.textContent = "";
+      playbackBusy = true;
+      control.setAttribute("aria-busy", "true");
+      updatePlaybackControls();
+      stopPolling?.();
+      try {
+        await action();
+      } finally {
+        playbackBusy = false;
+        control.removeAttribute("aria-busy");
+        updatePlaybackControls();
+        if (token) pollCast();
       }
-      throw error;
+    }));
+  }
+
+  async function sendControl(payload) {
+    const reply = await request("cast/control", { method: "POST", payload });
+    renderStatus(await reply.json());
+  }
+
+  async function castNeighbour(episode) {
+    const { target, detail } = playback;
+    await postCast(episode, target);
+    showCast(episode, target, detail);
+  }
+
+  playbackAction(prev, () => castNeighbour(playback.previous));
+  playbackAction(next, () => castNeighbour(playback.next));
+  playbackAction(rewind, () => sendControl({ action: "skip", seconds: -10 }));
+  playbackAction(forward, () => sendControl({ action: "skip", seconds: 30 }));
+  playbackAction(playPause, () => sendControl({ action: playback.paused ? "resume" : "pause" }));
+  playbackAction(stop, async () => {
+    await request("cast", { method: "DELETE" });
+    playback.stopped = true;
+    renderStatus({ state: "idle" });
+  });
+
+  function posterUrl(id) {
+    if (!posters.has(id)) {
+      // The grid and backdrop can both use this URL for the lifetime of the page.
+      const pending = request("poster/" + id)
+        .then(reply => reply.blob())
+        .then(blob => URL.createObjectURL(blob))
+        .catch(error => {
+          posters.delete(id);
+          throw error;
+        });
+      posters.set(id, pending);
     }
-  }));
+    return posters.get(id);
+  }
 
   async function loadPoster(image) {
-    const reply = await request("poster/" + image.dataset.seriesId);
-    const url = URL.createObjectURL(await reply.blob());
-    image.addEventListener("load", () => URL.revokeObjectURL(url), { once: true });
-    image.addEventListener("error", () => URL.revokeObjectURL(url), { once: true });
-    image.src = url;
+    image.src = await posterUrl(Number(image.dataset.seriesId));
   }
 
   const posterObserver = typeof IntersectionObserver === "function"
@@ -276,7 +393,7 @@
     const list = byId("continue");
     for (const item of items) {
       const episode = { id: item.episodeId, title: item.episodeTitle, positionSeconds: item.positionSeconds };
-      const control = button(item.seriesTitle, "episode", () => openPicker(episode));
+      const control = button(item.seriesTitle, "episode", () => openPicker(episode, item.seriesId));
       mark(control, item.episodeTitle + " · " + formatTime(item.positionSeconds));
       list.append(control);
     }

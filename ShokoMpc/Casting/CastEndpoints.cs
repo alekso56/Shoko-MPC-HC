@@ -33,15 +33,20 @@ internal static class CastEndpoints
         }
 
         var status = await Agent(context).GetStatusAsync(context.RequestAborted);
-        await context.Response.WriteAsJsonAsync(new
+        await WriteStatus(context, status, settings);
+    }
+
+    internal static Task WriteStatus(HttpContext context, CastStatus status, CastSettings settings)
+        => context.Response.WriteAsJsonAsync(new
         {
             state = status.State.ToString().ToLowerInvariant(),
             title = SafeStatusText(status.Title, settings.AgentSecret),
             positionSeconds = status.PositionSeconds,
             error = SafeStatusText(status.Error, settings.AgentSecret),
-            target = CastTarget.IsValidId(status.Target) ? status.Target : null
+            target = CastTarget.IsValidId(status.Target) ? status.Target : null,
+            paused = status.Paused ?? false,
+            durationSeconds = status.DurationSeconds
         }, json, context.RequestAborted);
-    }
 
     internal static async Task WriteTargets(HttpContext context)
     {
