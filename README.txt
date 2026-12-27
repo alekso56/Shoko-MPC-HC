@@ -94,6 +94,9 @@ Since version 0.7.0, the Hub's Now playing screen has large controls:
 previous episode, rewind 10 seconds, pause/resume, skip 30 seconds and next
 episode, over the series poster with a progress bar. They work for Google
 Cast and Wi-Fi Direct casts.
+Since version 0.8.0, tapping or dragging the timeline seeks, tapping the
+middle of the screen skips the opening when the episode has an OP or Opening
+chapter, and Back stops the episode.
 The browser never receives the agent secret or stream tokens. This release
 needs no Windows Setup update.
 
