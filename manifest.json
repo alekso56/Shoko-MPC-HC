@@ -14,18 +14,18 @@
   "icon": null,
   "releases": [
     {
-      "version": "0.7.0",
-      "tag": "v0.7.0",
-      "source_revision": "eaa7009aa93dc49a7776d418eaadc860d792678c",
-      "released_at": "2026-12-20T00:00:00Z",
+      "version": "0.8.0",
+      "tag": "v0.8.0",
+      "source_revision": "be5189f3a07d2e72f0e5bec428a79ea6d970afb0",
+      "released_at": "2026-12-28T00:00:00Z",
       "channel": "Stable",
-      "release_notes": "Playback controls on the Nest Hub: a full-screen Now playing view with the series poster, a progress bar, and large buttons for previous episode, rewind 10 s, pause/resume, skip 30 s and next episode. Works for Google Cast and Wi-Fi Direct casts. Needs the matching cast agent update. No Windows Setup update needed.",
+      "release_notes": "On the Nest Hub: tap or drag the timeline to seek, tap the middle of the screen to skip the opening when the episode has an OP/Opening chapter, and Back now stops the episode. Wi-Fi Direct casts also end cleanly on the TV. Needs the matching cast agent update. No Windows Setup update needed.",
       "archives": [
         {
           "runtime": "any",
           "abstraction": "6.0.0",
-          "url": "https://github.com/alekso56/Shoko-MPC-HC/releases/download/v0.7.0/ShokoMpc-v0.7.0-any.zip",
-          "checksum": "33167845344ca10d87c0307aff8106e3f1bfe3853b2e767e71ae8db6a23fe5ac"
+          "url": "https://github.com/alekso56/Shoko-MPC-HC/releases/download/v0.8.0/ShokoMpc-v0.8.0-any.zip",
+          "checksum": "a0c0419c58d19be2955c66918ce72e0e2526b9ee6e760c1be026048dd04b19ff"
         }
       ]
     }
