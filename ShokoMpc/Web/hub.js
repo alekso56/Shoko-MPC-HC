@@ -21,6 +21,8 @@
   const forward = byId("forward");
   const next = byId("next");
   const stop = byId("stop");
+  const middle = byId("middle");
+  const skipOpening = byId("skip-opening");
   const progress = nowPlaying.querySelector(".progress");
   const progressFill = nowPlaying.querySelector(".progress-fill");
   const position = nowPlaying.querySelector(".position");
@@ -36,6 +38,8 @@
   let startingCast = false;
   let playback;
   let playbackBusy = false;
+  let progressDrag = null;
+  let ignoreProgressClick = false;
 
   async function request(path, { method = "GET", payload } = {}) {
     const headers = {};
@@ -102,6 +106,7 @@
     byId("hub").classList.toggle("showing-now-playing", showingNowPlaying);
     (showingNowPlaying ? stop.parentElement : header).append(back);
     back.hidden = previousViews.length === 0;
+    back.disabled = showingNowPlaying && playbackBusy;
   }
 
   function visit(next) {
@@ -111,7 +116,9 @@
   }
 
   back.addEventListener("click", () => {
-    if (previousViews.length) {
+    if (view === nowPlaying) {
+      performPlaybackAction(back, stopAndGoBack);
+    } else if (previousViews.length) {
       message.textContent = "";
       activate(previousViews.pop());
     }
@@ -138,6 +145,11 @@
     const detail = await (await request("series/" + id)).json();
     if (revision !== viewRevision) return;
 
+    renderSeries(detail);
+    visit(seriesView);
+  }
+
+  function renderSeries(detail) {
     seriesView.querySelector("h1").textContent = detail.title;
     const controls = detail.episodes.map(episode => {
       const label = episode.type === "episode" ? episode.number : episode.type + " " + episode.number;
@@ -151,13 +163,13 @@
         control.classList.add("next");
         mark(control, "Up next");
       }
+      if (episode.positionSeconds > 0) mark(control, "Resume at " + formatTime(episode.positionSeconds));
       if (!episode.playable) mark(control, "No file");
       return control;
     });
     const episodes = byId("episodes");
     episodes.replaceChildren(...controls);
     if (!controls.length) episodes.textContent = "No episodes are available.";
-    visit(seriesView);
   }
 
   async function openPicker(episode, seriesId, detail) {
@@ -241,16 +253,22 @@
     playPause.disabled = rewind.disabled = forward.disabled = !canControl;
     stop.disabled = playbackBusy || !["playing", "connecting"].includes(playback.state);
     back.disabled = playbackBusy;
+    const canSeek = canControl && playback.durationSeconds > 0;
+    progress.setAttribute("aria-disabled", String(!canSeek));
+    if (!canSeek) progressDrag = null;
+
+    const canSkipOpening = canControl && playback.openingEnd !== null;
+    skipOpening.hidden = playback.openingEnd === null;
+    middle.setAttribute("aria-hidden", String(skipOpening.hidden));
+    middle.setAttribute("aria-disabled", String(!canSkipOpening));
+    middle.tabIndex = canSkipOpening ? 0 : -1;
+    renderProgress();
   }
 
-  function renderStatus(status) {
-    playback.state = status.state;
-    playback.paused = status.state === "playing" && status.paused === true;
-    if (Number.isFinite(status.positionSeconds) && status.positionSeconds >= 0) {
-      playback.positionSeconds = status.positionSeconds;
-    }
-    const elapsed = Math.floor(playback.positionSeconds);
-    const duration = Number.isFinite(status.durationSeconds) ? Math.floor(status.durationSeconds) : 0;
+  function renderProgress() {
+    const elapsed = progressDrag?.positionSeconds ?? playback.positionSeconds;
+    const duration = playback.durationSeconds;
+    progress.classList.toggle("dragging", progressDrag !== null);
     position.textContent = formatTime(elapsed);
     total.textContent = duration > 0 ? formatTime(duration) : "—";
     if (duration > 0) {
@@ -263,6 +281,17 @@
       progress.removeAttribute("aria-valuetext");
     }
     progressFill.style.width = duration > 0 ? Math.min(100, elapsed * 100 / duration) + "%" : "0";
+  }
+
+  function renderStatus(status) {
+    playback.state = status.state;
+    playback.paused = status.state === "playing" && status.paused === true;
+    if (Number.isFinite(status.positionSeconds) && status.positionSeconds >= 0) {
+      playback.positionSeconds = status.positionSeconds;
+    }
+    playback.durationSeconds = Number.isFinite(status.durationSeconds) && status.durationSeconds > 0 ? status.durationSeconds : 0;
+    const end = status.opening?.endSeconds;
+    playback.openingEnd = status.state === "playing" && Number.isFinite(end) && playback.positionSeconds < end - 2 ? end : null;
 
     nowPlaying.classList.toggle("paused", playback.paused);
     playPause.setAttribute("aria-label", playback.paused ? "Resume" : "Pause");
@@ -305,8 +334,9 @@
     void poll();
   }
 
-  function playbackAction(control, action) {
-    control.addEventListener("click", () => void run(async () => {
+  function performPlaybackAction(control, action) {
+    if (playbackBusy || view !== nowPlaying) return;
+    void run(async () => {
       message.textContent = "";
       playbackBusy = true;
       control.setAttribute("aria-busy", "true");
@@ -317,10 +347,16 @@
       } finally {
         playbackBusy = false;
         control.removeAttribute("aria-busy");
-        updatePlaybackControls();
-        if (token) pollCast();
+        if (view === nowPlaying) {
+          updatePlaybackControls();
+          if (token) pollCast();
+        }
       }
-    }));
+    });
+  }
+
+  function playbackAction(control, action) {
+    control.addEventListener("click", () => performPlaybackAction(control, action));
   }
 
   async function sendControl(payload) {
@@ -334,15 +370,97 @@
     showCast(episode, target, detail);
   }
 
+  async function stopCast() {
+    await request("cast", { method: "DELETE" });
+    playback.stopped = true;
+    renderStatus({ state: "idle" });
+  }
+
+  async function stopAndGoBack() {
+    await stopCast();
+    previousViews.pop(); // Skip the TV picker.
+    const origin = previousViews.pop();
+    activate(origin);
+
+    const revision = viewRevision;
+    const fromSeries = origin === seriesView;
+    const path = fromSeries ? "series/" + playback.detail.id : "continue";
+    const render = fromSeries ? renderSeries : renderContinue;
+    void run(async () => {
+      const data = await (await request(path)).json();
+      if (revision === viewRevision) render(data);
+    });
+  }
+
   playbackAction(prev, () => castNeighbour(playback.previous));
   playbackAction(next, () => castNeighbour(playback.next));
   playbackAction(rewind, () => sendControl({ action: "skip", seconds: -10 }));
   playbackAction(forward, () => sendControl({ action: "skip", seconds: 30 }));
   playbackAction(playPause, () => sendControl({ action: playback.paused ? "resume" : "pause" }));
-  playbackAction(stop, async () => {
-    await request("cast", { method: "DELETE" });
-    playback.stopped = true;
-    renderStatus({ state: "idle" });
+  playbackAction(stop, stopCast);
+
+  function seek(control, positionSeconds) {
+    performPlaybackAction(control, () => sendControl({ action: "seek", positionSeconds }));
+  }
+
+  function skipOpeningIfAvailable() {
+    if (middle.getAttribute("aria-disabled") === "false") seek(middle, playback.openingEnd);
+  }
+
+  middle.addEventListener("click", skipOpeningIfAvailable);
+  middle.addEventListener("keydown", event => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (!event.repeat) skipOpeningIfAvailable();
+    }
+  });
+
+  function timelinePosition(clientX) {
+    if (progress.getAttribute("aria-disabled") !== "false") return null;
+    const { left, width } = progress.getBoundingClientRect();
+    if (width <= 0) return null;
+    const fraction = Math.max(0, Math.min(1, (clientX - left) / width));
+    return Math.round(fraction * playback.durationSeconds * 10) / 10;
+  }
+
+  progress.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || event.isPrimary === false || progressDrag) return;
+    ignoreProgressClick = false;
+    const positionSeconds = timelinePosition(event.clientX);
+    if (positionSeconds === null) return;
+    progressDrag = { pointerId: event.pointerId, positionSeconds };
+    progress.setPointerCapture?.(event.pointerId);
+    renderProgress();
+  });
+  progress.addEventListener("pointermove", event => {
+    if (!progressDrag || progressDrag.pointerId !== event.pointerId) return;
+    const positionSeconds = timelinePosition(event.clientX);
+    if (positionSeconds === null) return;
+    progressDrag.positionSeconds = positionSeconds;
+    renderProgress();
+  });
+  progress.addEventListener("pointerup", event => {
+    if (!progressDrag || progressDrag.pointerId !== event.pointerId) return;
+    const positionSeconds = timelinePosition(event.clientX);
+    progressDrag = null;
+    ignoreProgressClick = true; // This gesture already seeks on release.
+    renderProgress();
+    if (positionSeconds !== null) seek(progress, positionSeconds);
+  });
+  function cancelProgressDrag(event) {
+    if (!progressDrag || progressDrag.pointerId !== event.pointerId) return;
+    progressDrag = null;
+    renderProgress();
+  }
+  progress.addEventListener("pointercancel", cancelProgressDrag);
+  progress.addEventListener("lostpointercapture", cancelProgressDrag);
+  progress.addEventListener("click", event => {
+    if (ignoreProgressClick) {
+      ignoreProgressClick = false;
+      return;
+    }
+    const positionSeconds = timelinePosition(event.clientX);
+    if (positionSeconds !== null) seek(progress, positionSeconds);
   });
 
   function posterUrl(id) {
@@ -388,17 +506,20 @@
     return control;
   }
 
-  async function loadHome() {
-    const items = await (await request("continue")).json();
+  function renderContinue(items) {
     const list = byId("continue");
-    for (const item of items) {
+    const controls = items.map(item => {
       const episode = { id: item.episodeId, title: item.episodeTitle, positionSeconds: item.positionSeconds };
       const control = button(item.seriesTitle, "episode", () => openPicker(episode, item.seriesId));
       mark(control, item.episodeTitle + " · " + formatTime(item.positionSeconds));
-      list.append(control);
-    }
+      return control;
+    });
+    list.replaceChildren(...controls);
     if (!items.length) list.textContent = "No episodes in progress.";
+  }
 
+  async function loadHome() {
+    renderContinue(await (await request("continue")).json());
     activate(home);
     const letters = byId("letters");
     for (const letter of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {

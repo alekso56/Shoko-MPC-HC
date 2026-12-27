@@ -45,7 +45,8 @@ internal static class CastEndpoints
             error = SafeStatusText(status.Error, settings.AgentSecret),
             target = CastTarget.IsValidId(status.Target) ? status.Target : null,
             paused = status.Paused ?? false,
-            durationSeconds = status.DurationSeconds
+            durationSeconds = status.DurationSeconds,
+            opening = status.Opening
         }, json, context.RequestAborted);
 
     internal static async Task WriteTargets(HttpContext context)

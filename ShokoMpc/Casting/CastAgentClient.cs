@@ -27,12 +27,18 @@ public sealed class CastAgentClient(HttpClient client, ICastSettingsSource setti
     public async Task<CastStatus> GetStatusAsync(CancellationToken cancellation)
         => await SendAsync<CastStatus>(HttpMethod.Get, null, cancellation) ?? throw new CastAgentUnavailableException(UnavailableMessage);
 
-    public async Task<CastStatus> ControlAsync(string action, int? seconds, CancellationToken cancellation)
+    public Task<CastStatus> ControlAsync(string action, int? seconds, CancellationToken cancellation)
     {
         object request = seconds is { } value ? new { action, seconds = value } : new { action };
-        return await SendAsync<CastStatus>(HttpMethod.Post, request, cancellation, ControlPath)
-            ?? throw new CastAgentUnavailableException(UnavailableMessage);
+        return SendControlAsync(request, cancellation);
     }
+
+    public Task<CastStatus> SeekAsync(double positionSeconds, CancellationToken cancellation)
+        => SendControlAsync(new { action = "seek", positionSeconds }, cancellation);
+
+    private async Task<CastStatus> SendControlAsync(object request, CancellationToken cancellation)
+        => await SendAsync<CastStatus>(HttpMethod.Post, request, cancellation, ControlPath)
+            ?? throw new CastAgentUnavailableException(UnavailableMessage);
 
     public async Task<IReadOnlyList<CastTarget>> GetTargetsAsync(CancellationToken cancellation)
     {

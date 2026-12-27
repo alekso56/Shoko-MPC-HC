@@ -846,6 +846,56 @@ agentHandler.Reply = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content =
     "{\"state\":\"playing\",\"title\":\"T\",\"positionSeconds\":3}", Encoding.UTF8, "application/json") };
 var oldShape = await agentClient.GetStatusAsync(CancellationToken.None);
 Check(oldShape.Paused is null && oldShape.DurationSeconds is null && oldShape.State == CastState.Playing, "agent-client-status-without-new-fields");
+// ---- TVCAST-001 contract v2.7 (CR-16 stage 2, R46-R48): seek and the opening. Implementation agents must not edit this section. ----
+castAgent.Failure = null; castAgent.ControlFailure = null; castAgent.Seeks.Clear(); castAgent.Controls.Clear();
+castAgent.Status = new CastStatus(CastState.Playing, "Show - 01.mkv", 61, null, kontorId, Paused: false, DurationSeconds: 1420,
+    Opening: new CastOpening(144, 234));
+var openingStatus = await JsonOf(await HubCall(HttpMethod.Get, "cast", token: controlToken));
+Check(openingStatus.GetProperty("opening").GetProperty("startSeconds").GetDouble() == 144
+    && openingStatus.GetProperty("opening").GetProperty("endSeconds").GetDouble() == 234, "hub-status-has-opening");
+castAgent.Status = new CastStatus(CastState.Playing, "Show - 01.mkv", 61, null, kontorId, Paused: false, DurationSeconds: 1420);
+Check((await JsonOf(await HubCall(HttpMethod.Get, "cast", token: controlToken))).GetProperty("opening").ValueKind == JsonValueKind.Null,
+    "hub-status-opening-null");
+
+response = await HubCall(HttpMethod.Post, "cast/control", new { action = "seek", positionSeconds = 734.5 }, token: controlToken);
+Check(response.StatusCode == HttpStatusCode.Accepted && castAgent.Seeks.SequenceEqual(new[] { 734.5 }) && castAgent.Controls.Count == 0,
+    "hub-control-seek");
+await HubCall(HttpMethod.Post, "cast/control", new { action = "seek", positionSeconds = 0 }, token: controlToken);
+Check(castAgent.Seeks.SequenceEqual(new[] { 734.5, 0.0 }), "hub-control-seek-to-start");
+var seeksBefore = castAgent.Seeks.Count;
+var badSeeks = new object[] { new { action = "seek" }, new { action = "seek", positionSeconds = -1 }, new { action = "seek", positionSeconds = "5" },
+    new { action = "seek", positionSeconds = 5, seconds = 5 }, new { action = "seek", seconds = 5 } };
+var badSeeksRejected = true;
+foreach (var bad in badSeeks)
+{
+    var reply = await HubCall(HttpMethod.Post, "cast/control", bad, token: controlToken);
+    badSeeksRejected &= reply.StatusCode == HttpStatusCode.BadRequest && await ErrorOf(reply) == "Invalid hub request.";
+}
+Check(badSeeksRejected && castAgent.Seeks.Count == seeksBefore, "hub-control-rejects-bad-seeks");
+castAgent.ControlFailure = new CastControlRejectedException(409, "Nothing is playing.");
+response = await HubCall(HttpMethod.Post, "cast/control", new { action = "seek", positionSeconds = 10 }, token: controlToken);
+Check(response.StatusCode == HttpStatusCode.Conflict && await ErrorOf(response) == "Nothing is playing.", "hub-control-seek-nothing-playing");
+castAgent.ControlFailure = null;
+castAgent.Status = new CastStatus(CastState.Idle, null, null, null);
+
+agentHandler.Delay = TimeSpan.Zero;
+agentHandler.Reply = _ => new HttpResponseMessage(HttpStatusCode.Accepted) { Content = new StringContent(
+    "{\"state\":\"playing\",\"title\":\"T\",\"positionSeconds\":734.5,\"paused\":false,\"durationSeconds\":1420,\"opening\":{\"startSeconds\":144,\"endSeconds\":234}}",
+    Encoding.UTF8, "application/json") };
+var sought = await agentClient.SeekAsync(734.5, CancellationToken.None);
+var seekJson = JsonDocument.Parse(agentHandler.Calls.Last().Body).RootElement;
+Check(agentHandler.Calls.Last().Uri == "http://cast-agent.test:17300/v1/cast/control"
+    && seekJson.EnumerateObject().Select(p => p.Name).OrderBy(n => n).SequenceEqual(new[] { "action", "positionSeconds" })
+    && seekJson.GetProperty("action").GetString() == "seek" && seekJson.GetProperty("positionSeconds").GetDouble() == 734.5
+    && sought.PositionSeconds == 734.5 && sought.Opening == new CastOpening(144, 234), "agent-client-seek-and-opening");
+agentHandler.Reply = _ => new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new StringContent("{\"error\":\"Nothing is playing.\"}", Encoding.UTF8, "application/json") };
+Exception? seekError = null;
+try { await agentClient.SeekAsync(1, CancellationToken.None); } catch (Exception error) { seekError = error; }
+Check(seekError is CastControlRejectedException { Status: 409 }, "agent-client-seek-rejection");
+agentHandler.Reply = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+    "{\"state\":\"playing\",\"opening\":{\"startSeconds\":\"x\"}}", Encoding.UTF8, "application/json") };
+var badOpening = await agentClient.GetStatusAsync(CancellationToken.None);
+Check(badOpening.Opening is null && badOpening.State == CastState.Playing, "agent-client-ignores-bad-opening");
 Console.WriteLine($"{passed} checks passed. ABI: {typeof(Shoko.Abstractions.Plugin.IPlugin).Assembly.GetName().Version}");
 
 public class FakeClock : TimeProvider { public DateTimeOffset Now = DateTimeOffset.UtcNow; public override DateTimeOffset GetUtcNow() => Now; }
@@ -860,6 +910,13 @@ public class FakeCastAgent : ICastAgent
     public Exception? PageFailure;
     public readonly List<(string Action, int? Seconds)> Controls = new(); // contract v2.5 (CR-14)
     public Exception? ControlFailure;
+    public readonly List<double> Seeks = new(); // contract v2.7 (CR-16)
+    public Task<CastStatus> SeekAsync(double positionSeconds, CancellationToken cancellation)
+    {
+        if (ControlFailure is not null) throw ControlFailure;
+        Seeks.Add(positionSeconds);
+        return Task.FromResult(Status with { PositionSeconds = positionSeconds });
+    }
     public Task<CastStatus> ControlAsync(string action, int? seconds, CancellationToken cancellation)
     {
         if (ControlFailure is not null) throw ControlFailure;

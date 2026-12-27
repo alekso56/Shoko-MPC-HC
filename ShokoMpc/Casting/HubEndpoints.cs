@@ -290,7 +290,7 @@ internal static class HubEndpoints
         }
 
         var action = StringProperty(body, "action");
-        if (action is not ("pause" or "resume" or "skip"))
+        if (action is null)
         {
             await CastEndpoints.Error(context, 400, InvalidRequest);
             return;
@@ -298,17 +298,24 @@ internal static class HubEndpoints
 
         var fields = body.EnumerateObject().Count();
         int? seconds = null;
-        if (action == "skip" && fields == 2 && body.TryGetProperty("seconds", out var value) &&
-            value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var offset) &&
-            offset is >= -600 and <= 600 and not 0)
+        double? positionSeconds = null;
+        switch (action)
         {
-            seconds = offset;
-        }
-
-        if (action == "skip" ? seconds is null : fields != 1)
-        {
-            await CastEndpoints.Error(context, 400, InvalidRequest);
-            return;
+            case "pause" or "resume" when fields == 1:
+                break;
+            case "skip" when fields == 2 && body.TryGetProperty("seconds", out var skip) &&
+                skip.ValueKind == JsonValueKind.Number && skip.TryGetInt32(out var offset) &&
+                offset is >= -600 and <= 600 and not 0:
+                seconds = offset;
+                break;
+            case "seek" when fields == 2 && body.TryGetProperty("positionSeconds", out var seek) &&
+                seek.ValueKind == JsonValueKind.Number && seek.TryGetDouble(out var position) &&
+                double.IsFinite(position) && position >= 0:
+                positionSeconds = position;
+                break;
+            default:
+                await CastEndpoints.Error(context, 400, InvalidRequest);
+                return;
         }
 
         if (await CastEndpoints.ReadSettings(context) is not { } settings)
@@ -319,7 +326,10 @@ internal static class HubEndpoints
         CastStatus status;
         try
         {
-            status = await CastEndpoints.Agent(context).ControlAsync(action, seconds, context.RequestAborted);
+            var agent = CastEndpoints.Agent(context);
+            status = positionSeconds is { } position
+                ? await agent.SeekAsync(position, context.RequestAborted)
+                : await agent.ControlAsync(action, seconds, context.RequestAborted);
         }
         catch (CastControlRejectedException error)
         {

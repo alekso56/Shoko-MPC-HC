@@ -175,19 +175,63 @@
       line-height: 1.2;
       overflow-wrap: anywhere;
     }
-    .timeline { margin-top: 25px; }
+    #middle {
+      display: grid;
+      place-items: center;
+      min-height: clamp(64px, 15vh, 120px);
+      touch-action: manipulation;
+    }
+    #middle[aria-disabled="false"] { cursor: pointer; }
+    #middle:focus-visible { outline: 3px solid var(--accent); outline-offset: -4px; }
+    #skip-opening {
+      padding: 10px 24px;
+      border-radius: 100px;
+      background: var(--accent);
+      color: #0b2923;
+      font-size: 26px;
+      font-weight: 750;
+      animation: opening-hint 2.8s ease-in-out infinite;
+    }
+    @keyframes opening-hint {
+      50% { box-shadow: 0 0 20px rgba(142, 240, 217, .35); }
+    }
+    #middle[aria-busy="true"] #skip-opening { opacity: .68; }
     .progress {
+      display: grid;
+      align-items: center;
+      min-height: 48px;
+      user-select: none;
+    }
+    .progress[aria-disabled="false"] {
+      cursor: ew-resize;
+      touch-action: none;
+    }
+    .progress[aria-busy="true"] { opacity: .68; }
+    .progress-track {
       height: 12px;
-      overflow: hidden;
       border-radius: 100px;
       background: rgba(222, 238, 251, .25);
     }
     .progress-fill {
+      position: relative;
       width: 0;
       height: 100%;
       border-radius: inherit;
       background: var(--accent);
       transition: width .22s ease-out;
+    }
+    .progress.dragging .progress-fill { transition: none; }
+    .progress[aria-valuemax] .progress-fill::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      right: 0;
+      width: 20px;
+      height: 20px;
+      transform: translate(50%, -50%);
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 2px #101621;
     }
     .times {
       display: flex;
@@ -252,6 +296,7 @@
     }
     @media (prefers-reduced-motion: reduce) {
       .primary-controls button, .progress-fill { transition: none; }
+      #skip-opening { animation: none; }
     }
   </style>
   <script src="hub.js" defer></script>
@@ -293,9 +338,12 @@
             <span class="target-name"></span>
           </p>
         </div>
+        <div id="middle" role="button" aria-label="Skip opening" aria-disabled="true" aria-hidden="true">
+          <span id="skip-opening" hidden>Skip opening ⏭</span>
+        </div>
         <div class="timeline">
-          <div class="progress" role="progressbar" aria-label="Playback progress" aria-valuemin="0">
-            <div class="progress-fill"></div>
+          <div class="progress" role="progressbar" aria-label="Playback progress" aria-valuemin="0" aria-disabled="true">
+            <div class="progress-track"><div class="progress-fill"></div></div>
           </div>
           <div class="times">
             <span class="position"></span>
